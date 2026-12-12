@@ -46,10 +46,12 @@ HOLLER_COOKIE_KEYS=$(rand_b64url 64)
 HOLLER_TOKEN_SIGNING_KEY="$(pem_line "$tmp/token.key")"
 HOLLER_TOKEN_PUBLIC_KEY="$(pem_line "$tmp/token.pub")"
 
-# Fill these in after creating Holler's OIDC client in Pocket ID.
-OIDC_ISSUER_URL=http://localhost:1411
-OIDC_CLIENT_ID=
-OIDC_CLIENT_SECRET=
+# Host sign-in is off until these are set: create Holler's OIDC client in
+# Pocket ID (callback URL <holler address>/auth/callback), then uncomment all
+# three. Setting only some of them stops holler from starting.
+# OIDC_ISSUER_URL=http://localhost:1411
+# OIDC_CLIENT_ID=
+# OIDC_CLIENT_SECRET=
 
 POCKET_ID_URL=http://localhost:1411
 POCKET_ID_ENCRYPTION_KEY=$(openssl rand -base64 32)

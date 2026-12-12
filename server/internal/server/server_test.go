@@ -35,8 +35,10 @@ func mustURL(t *testing.T, s string) *url.URL {
 	return u
 }
 
+const origin = "https://holler.example.com"
+
 func prodConfig(t *testing.T) config.Config {
-	return config.Config{PublicURL: mustURL(t, "https://holler.example.com")}
+	return config.Config{PublicURL: mustURL(t, origin), CookieKeys: [][]byte{make([]byte, 64)}}
 }
 
 func newHandler(t *testing.T, cfg config.Config, logger *slog.Logger) http.Handler {
@@ -48,9 +50,12 @@ func newHandler(t *testing.T, cfg config.Config, logger *slog.Logger) http.Handl
 	return h
 }
 
+// do sends a request from holler's own origin, as the app would.
 func do(h http.Handler, method, path string, body io.Reader) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, body)
+	req.Header.Set("Origin", origin)
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(method, path, body))
+	h.ServeHTTP(rec, req)
 	return rec
 }
 
@@ -150,16 +155,21 @@ func TestSecurityHeadersOnEveryRoute(t *testing.T) {
 		{"GET", "/assets/"},
 		{"POST", "/"},
 		{"DELETE", "/healthz"},
+		{"GET", "/auth/login"},
+		{"GET", "/auth/callback"},
+		{"POST", "/auth/logout"},
+		{"GET", "/api/me"},
 	}
 	for _, r := range requests {
 		rec := do(h, r.method, r.path, nil)
 		checkSecurityHeaders(t, r.method+" "+r.path, rec.Header(), true)
 	}
 
-	big := httptest.NewRequest("POST", "/healthz", strings.NewReader(strings.Repeat("x", MaxBodyBytes+1)))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, big)
+	rec := do(h, "POST", "/healthz", strings.NewReader(strings.Repeat("x", MaxBodyBytes+1)))
 	checkSecurityHeaders(t, "oversized POST", rec.Header(), true)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/auth/logout", nil))
+	checkSecurityHeaders(t, "cross-site POST", rec.Header(), true)
 
 	csp := do(h, "GET", "/", nil).Header().Get("Content-Security-Policy")
 	if !strings.Contains(csp, "connect-src 'self' wss://holler.example.com") {
@@ -172,7 +182,7 @@ func TestSecurityHeadersOnEveryRoute(t *testing.T) {
 
 func TestNoHSTSOnLocalhost(t *testing.T) {
 	for _, u := range []string{"https://localhost:8443", "http://localhost:8080", "https://127.0.0.1:8443"} {
-		h := newHandler(t, config.Config{PublicURL: mustURL(t, u)}, discard)
+		h := newHandler(t, config.Config{PublicURL: mustURL(t, u), CookieKeys: [][]byte{make([]byte, 64)}}, discard)
 		checkSecurityHeaders(t, u, do(h, "GET", "/", nil).Header(), false)
 	}
 }
@@ -181,9 +191,7 @@ func TestOversizedBodiesRefused(t *testing.T) {
 	h := newHandler(t, prodConfig(t), discard)
 
 	// Refused from Content-Length alone, before any handler runs.
-	req := httptest.NewRequest("POST", "/", strings.NewReader(strings.Repeat("x", MaxBodyBytes+1)))
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	rec := do(h, "POST", "/", strings.NewReader(strings.Repeat("x", MaxBodyBytes+1)))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("declared oversize: status %d, want 413", rec.Code)
 	}
@@ -193,7 +201,7 @@ func TestOversizedBodiesRefused(t *testing.T) {
 	reader := limitBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, readErr = io.ReadAll(r.Body)
 	}), MaxBodyBytes)
-	req = httptest.NewRequest("POST", "/", io.MultiReader(strings.NewReader(strings.Repeat("x", MaxBodyBytes+1))))
+	req := httptest.NewRequest("POST", "/", io.MultiReader(strings.NewReader(strings.Repeat("x", MaxBodyBytes+1))))
 	req.ContentLength = -1
 	reader.ServeHTTP(httptest.NewRecorder(), req)
 	var maxErr *http.MaxBytesError
@@ -221,6 +229,7 @@ func TestLogsHoldNoSecrets(t *testing.T) {
 		strings.NewReader(`{"hostSecret":"body-secret-4"}`))
 	req.Header.Set("Cookie", "__Host-holler=cookie-secret-1")
 	req.Header.Set("Authorization", "Bearer bearer-secret-2")
+	req.Header.Set("Origin", origin)
 	h.ServeHTTP(httptest.NewRecorder(), req)
 
 	req = httptest.NewRequest("GET", "/?token=query-secret-3", nil)
@@ -250,6 +259,7 @@ func backend(t *testing.T, name string) *url.URL {
 func devConfig(t *testing.T, centrifugo, web *url.URL) config.Config {
 	return config.Config{
 		PublicURL:     mustURL(t, "http://localhost:8080"),
+		CookieKeys:    [][]byte{make([]byte, 64)},
 		Dev:           true,
 		CentrifugoURL: centrifugo,
 		DevWebURL:     web,
@@ -322,5 +332,45 @@ func TestDevProxyUpgrades(t *testing.T) {
 	_, _ = io.WriteString(conn, "hello\n")
 	if line, _ := br.ReadString('\n'); line != "echo: hello\n" {
 		t.Errorf("got %q after upgrade", line)
+	}
+}
+
+// Anything that can change something must come from holler's own origin.
+func TestCrossSiteRequestsRefused(t *testing.T) {
+	h := newHandler(t, prodConfig(t), discard)
+	send := func(method, path, from string) int {
+		req := httptest.NewRequest(method, path, nil)
+		if from != "" {
+			req.Header.Set("Origin", from)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	for _, from := range []string{"https://evil.example.com", "null", "", "http://holler.example.com", "https://holler.example.com.evil.com"} {
+		for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+			if code := send(method, "/auth/logout", from); code != http.StatusForbidden {
+				t.Errorf("%s /auth/logout from %q: %d, want 403", method, from, code)
+			}
+		}
+	}
+
+	if code := send("POST", "/auth/logout", origin); code != http.StatusSeeOther {
+		t.Errorf("same-origin logout: %d, want 303", code)
+	}
+	// Reading is fine from anywhere; the browser keeps the answer from other sites.
+	if code := send("GET", "/api/me", "https://evil.example.com"); code != http.StatusUnauthorized {
+		t.Errorf("cross-site GET /api/me: %d, want 401", code)
+	}
+}
+
+func TestSignInRoutesWithoutProvider(t *testing.T) {
+	h := newHandler(t, prodConfig(t), discard)
+	if rec := do(h, "GET", "/auth/login", nil); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("/auth/login with no provider: %d, want 503", rec.Code)
+	}
+	if rec := do(h, "GET", "/api/me", nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("/api/me: %d, want 401", rec.Code)
 	}
 }

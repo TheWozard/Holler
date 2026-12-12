@@ -89,6 +89,25 @@ func TestLoadAcceptsEscapedNewlinesAndSEC1(t *testing.T) {
 	}
 }
 
+func TestOriginDropsDefaultPort(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://holler.example.com:443": "https://holler.example.com",
+		"https://holler.example.com/":    "https://holler.example.com",
+		"https://localhost:8443":         "https://localhost:8443",
+		"http://localhost:80":            "http://localhost",
+	} {
+		env := validEnv(t)
+		env["HOLLER_PUBLIC_URL"] = in
+		cfg, err := Load(getenv(env))
+		if err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		if got := cfg.Origin(); got != want {
+			t.Errorf("Origin() for %s = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestLoadPublicURL(t *testing.T) {
 	for _, ok := range []string{
 		"https://holler.example.com",
@@ -200,6 +219,62 @@ func TestLoadDev(t *testing.T) {
 	env["CENTRIFUGO_URL"] = "ws://127.0.0.1:8000"
 	if _, err := Load(getenv(env)); err == nil || !strings.Contains(err.Error(), "CENTRIFUGO_URL") {
 		t.Errorf("ws scheme: err = %v", err)
+	}
+}
+
+func TestLoadOIDC(t *testing.T) {
+	env := validEnv(t)
+	cfg, err := Load(getenv(env))
+	if err != nil || cfg.OIDC != nil {
+		t.Fatalf("no OIDC settings: OIDC = %+v, err = %v", cfg.OIDC, err)
+	}
+
+	env["OIDC_ISSUER_URL"] = "https://auth.example.com"
+	env["OIDC_CLIENT_ID"] = "holler"
+	env["OIDC_CLIENT_SECRET"] = "s3cret-value"
+	cfg, err = Load(getenv(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OIDC == nil || cfg.OIDC.IssuerURL != "https://auth.example.com" || cfg.OIDC.ClientID != "holler" {
+		t.Errorf("OIDC = %+v", cfg.OIDC)
+	}
+
+	env["OIDC_ISSUER_URL"] = "http://localhost:1411"
+	if _, err := Load(getenv(env)); err != nil {
+		t.Errorf("localhost issuer: %v", err)
+	}
+}
+
+func TestLoadOIDCRefused(t *testing.T) {
+	full := map[string]string{
+		"OIDC_ISSUER_URL":    "https://auth.example.com",
+		"OIDC_CLIENT_ID":     "holler",
+		"OIDC_CLIENT_SECRET": "s3cret-value",
+	}
+	tests := []struct{ name, key, value string }{
+		{"missing issuer", "OIDC_ISSUER_URL", ""},
+		{"missing client ID", "OIDC_CLIENT_ID", ""},
+		{"missing client secret", "OIDC_CLIENT_SECRET", ""},
+		{"plain http issuer", "OIDC_ISSUER_URL", "http://auth.example.com"},
+		{"issuer with a query", "OIDC_ISSUER_URL", "https://auth.example.com?x=1"},
+		{"relative issuer", "OIDC_ISSUER_URL", "auth.example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := validEnv(t)
+			for k, v := range full {
+				env[k] = v
+			}
+			env[tt.key] = tt.value
+			_, err := Load(getenv(env))
+			if err == nil || !strings.Contains(err.Error(), tt.key) {
+				t.Errorf("err = %v, want one naming %s", err, tt.key)
+			}
+			if err != nil && strings.Contains(err.Error(), "s3cret-value") {
+				t.Error("error includes the client secret")
+			}
+		})
 	}
 }
 

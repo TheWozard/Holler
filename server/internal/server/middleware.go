@@ -58,6 +58,24 @@ func securityHeaders(next http.Handler, cfg config.Config) http.Handler {
 	})
 }
 
+// sameOrigin refuses any request that can change something (anything but
+// GET, HEAD and OPTIONS) unless the browser says it comes from holler's own
+// origin. A request with no Origin header is refused too: every browser
+// sends one on such requests.
+func sameOrigin(next http.Handler, origin string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+		default:
+			if r.Header.Get("Origin") != origin {
+				http.Error(w, "cross-site request refused", http.StatusForbidden)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // limitBody refuses bodies over max bytes: at once when Content-Length says
 // so, and otherwise when a handler reads past the limit.
 func limitBody(next http.Handler, max int64) http.Handler {

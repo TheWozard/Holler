@@ -2,12 +2,14 @@
 package server
 
 import (
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 
+	"github.com/TheWozard/holler/server/internal/auth"
 	"github.com/TheWozard/holler/server/internal/config"
 )
 
@@ -19,9 +21,24 @@ const MaxBodyBytes = 64 << 10
 // it is unused, and requests go to the Vite dev server instead.
 //
 // Every response, errors included, passes through the same middleware:
-// request logging, security headers and the body size limit.
+// request logging, security headers, the cross-site check and the body size
+// limit.
 func New(cfg config.Config, app fs.FS, logger *slog.Logger) (http.Handler, error) {
+	if cfg.OIDC == nil {
+		logger.Warn("host sign-in is off: set OIDC_ISSUER_URL, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET")
+	}
+	signIn, err := auth.New(auth.Options{
+		PublicURL:  cfg.PublicURL,
+		CookieKeys: cfg.CookieKeys,
+		OIDC:       cfg.OIDC,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sign-in: %w", err)
+	}
+
 	mux := http.NewServeMux()
+	signIn.Register(mux)
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -41,6 +58,7 @@ func New(cfg config.Config, app fs.FS, logger *slog.Logger) (http.Handler, error
 
 	var h http.Handler = mux
 	h = limitBody(h, MaxBodyBytes)
+	h = sameOrigin(h, cfg.Origin())
 	h = securityHeaders(h, cfg)
 	h = logRequests(h, logger)
 	return h, nil

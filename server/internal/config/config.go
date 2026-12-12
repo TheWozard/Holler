@@ -24,7 +24,7 @@ const (
 	CookieKeyBytes = 64
 )
 
-// Config holds holler's settings. OIDC settings are added in plan step 4.
+// Config holds holler's settings.
 type Config struct {
 	// Addr is the address to listen on, such as ":8080".
 	Addr string
@@ -40,6 +40,11 @@ type Config struct {
 	// TokenSigningKey signs Centrifugo connection tokens (ES256).
 	TokenSigningKey *ecdsa.PrivateKey
 
+	// OIDC is the login provider. Nil when none is configured, which turns
+	// host sign-in off: holler still starts, so the stack can run before the
+	// provider is set up.
+	OIDC *OIDC
+
 	// Dev turns on dev mode: holler proxies WebSockets to Centrifugo and the
 	// front end to the Vite dev server, standing in for the edge proxy.
 	Dev bool
@@ -47,6 +52,15 @@ type Config struct {
 	CentrifugoURL *url.URL
 	// DevWebURL is the Vite dev server, used in dev mode.
 	DevWebURL *url.URL
+}
+
+// OIDC holds the login provider's settings.
+type OIDC struct {
+	// IssuerURL is the provider's issuer, exactly as its discovery document
+	// gives it.
+	IssuerURL    string
+	ClientID     string
+	ClientSecret string
 }
 
 // Addr returns the listen address alone, for commands such as healthcheck
@@ -77,6 +91,8 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.CookieKeys, err = cookieKeys(getenv("HOLLER_COOKIE_KEYS"))
 	check(err)
 	cfg.TokenSigningKey, err = signingKey(getenv("HOLLER_TOKEN_SIGNING_KEY"))
+	check(err)
+	cfg.OIDC, err = oidcConfig(getenv)
 	check(err)
 
 	if v := getenv("HOLLER_DEV"); v != "" {
@@ -121,8 +137,15 @@ func publicURL(v string) (*url.URL, error) {
 		return nil, fmt.Errorf("%s: must use https (plain http is only allowed for localhost)", name)
 	}
 	u.Path = ""
+	// Browsers leave a default port out of the Origin header.
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		u.Host = u.Hostname()
+	}
 	return u, nil
 }
+
+// Origin returns the public URL as a browser's Origin header gives it.
+func (c Config) Origin() string { return c.PublicURL.Scheme + "://" + c.PublicURL.Host }
 
 // IsLoopbackHost reports whether host is localhost or a loopback address.
 func IsLoopbackHost(host string) bool {
@@ -131,6 +154,38 @@ func IsLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func oidcConfig(getenv func(string) string) (*OIDC, error) {
+	o := OIDC{
+		IssuerURL:    getenv("OIDC_ISSUER_URL"),
+		ClientID:     getenv("OIDC_CLIENT_ID"),
+		ClientSecret: getenv("OIDC_CLIENT_SECRET"),
+	}
+	if o == (OIDC{}) {
+		return nil, nil
+	}
+	var errs []error
+	for name, v := range map[string]string{
+		"OIDC_ISSUER_URL": o.IssuerURL, "OIDC_CLIENT_ID": o.ClientID, "OIDC_CLIENT_SECRET": o.ClientSecret,
+	} {
+		if v == "" {
+			errs = append(errs, fmt.Errorf("%s is required when any OIDC_* variable is set", name))
+		}
+	}
+	if o.IssuerURL != "" {
+		u, err := url.Parse(o.IssuerURL)
+		switch {
+		case err != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "":
+			errs = append(errs, errors.New("OIDC_ISSUER_URL: want an https URL with no query or fragment"))
+		case u.Scheme != "https" && !(u.Scheme == "http" && IsLoopbackHost(u.Hostname())):
+			errs = append(errs, errors.New("OIDC_ISSUER_URL: must use https (plain http is only allowed for localhost)"))
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	return &o, nil
 }
 
 func decodeKey(v string) ([]byte, error) {

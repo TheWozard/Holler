@@ -137,14 +137,25 @@ POST /auth/logout     clear the login cookie
 GET  /api/me          { userId, name } for the signed-in host, or 401
 ```
 
-- **Login cookie:** signed and encrypted, with the `__Host-` name prefix, `HttpOnly`,
-  `Secure`, `SameSite=Lax`, valid for 12 hours. It holds the user ID and display name.
-  No server-side session store. Old cookie keys keep working during key rotation.
-- **Cross-site requests:** every `POST` checks the `Origin` header and refuses requests
-  from other sites.
-- **Login in progress:** the `state`, `nonce` and PKCE verifier are kept in a
-  short-lived signed cookie, not in memory, so any holler instance can finish a login
-  another one started.
+- **Login cookie** (`__Host-holler-login`): signed (HMAC-SHA256) and encrypted
+  (AES-256), `HttpOnly`, `Secure`, `SameSite=Lax`, valid for 12 hours. It holds the user
+  ID and display name. No server-side session store. New cookies use the first key in
+  `HOLLER_COOKIE_KEYS`; any key in the list can read one, so old cookies keep working
+  during key rotation until their key is removed.
+- **Cross-site requests:** every request other than `GET`, `HEAD` and `OPTIONS` must
+  carry an `Origin` header equal to holler's own origin, or it gets `403`. A missing
+  `Origin` is refused too: browsers always send one on such requests.
+- **Login in progress** (`__Host-holler-flow`): the `state`, `nonce` and PKCE verifier
+  are kept in a signed, encrypted cookie that lasts 10 minutes, not in memory, so any
+  holler instance can finish a login another one started. The callback clears it
+  whatever the outcome, so each login can finish only once. Each cookie's name is part
+  of its signature, so one can't be passed off as the other.
+- **Provider discovery:** holler fetches the provider's discovery document and keys on
+  the first sign-in, not at startup, so it starts even while the provider is down. If
+  `OIDC_*` isn't set at all, holler starts with sign-in off and logs a warning;
+  `/auth/login` answers `503`. Setting only some of the three is a config error.
+- **Failed sign-ins** get a generic error page. The reason goes to the log, without
+  codes, tokens or cookie values.
 - **What the host UI does:** on load, it calls `/api/me`. On a `401` it shows
   "Sign in", which links to `/auth/login`.
 - **Viewers** never sign in and never touch `/auth`.
@@ -152,8 +163,9 @@ GET  /api/me          { userId, name } for the signed-in host, or 401
   an admin has added, so the provider decides who can host. This is a v1 shortcut:
   after the demo, hosting is tied to a customer's license
   ([fast-follow.md](fast-follow.md) section 1).
-- **User ID:** the provider's issuer plus its `sub` claim (`iss` + `sub`), because a
-  `sub` is only unique within one provider.
+- **User ID:** the provider's issuer plus its `sub` claim, as `<iss>#<sub>`, because a
+  `sub` is only unique within one provider. An issuer URL can't contain `#`, so the
+  first `#` always separates the two.
 
 ### 5. Edge proxy (Caddy)
 
