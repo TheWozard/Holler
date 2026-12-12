@@ -11,6 +11,7 @@ import (
 
 	"github.com/TheWozard/holler/server/internal/auth"
 	"github.com/TheWozard/holler/server/internal/config"
+	"github.com/TheWozard/holler/server/internal/session"
 )
 
 // MaxBodyBytes is the largest request body holler reads. API requests are a
@@ -37,8 +38,16 @@ func New(cfg config.Config, app fs.FS, logger *slog.Logger) (http.Handler, error
 		return nil, fmt.Errorf("sign-in: %w", err)
 	}
 
+	sessions := &session.API{
+		User:       signIn.User,
+		SessionKey: cfg.SessionKey,
+		Signer:     session.Signer{Key: cfg.TokenSigningKey, Issuer: cfg.Origin()},
+		Logger:     logger,
+	}
+
 	mux := http.NewServeMux()
 	signIn.Register(mux)
+	sessions.Register(mux)
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

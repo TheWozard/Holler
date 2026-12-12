@@ -89,21 +89,17 @@ func TestLoadAcceptsEscapedNewlinesAndSEC1(t *testing.T) {
 	}
 }
 
-func TestOriginDropsDefaultPort(t *testing.T) {
-	for in, want := range map[string]string{
-		"https://holler.example.com:443": "https://holler.example.com",
-		"https://holler.example.com/":    "https://holler.example.com",
-		"https://localhost:8443":         "https://localhost:8443",
-		"http://localhost:80":            "http://localhost",
-	} {
+// Origin is exactly HOLLER_PUBLIC_URL, which Centrifugo also reads as is.
+func TestOriginIsThePublicURL(t *testing.T) {
+	for _, in := range []string{"https://holler.example.com", "https://localhost:8443", "http://localhost:8080"} {
 		env := validEnv(t)
 		env["HOLLER_PUBLIC_URL"] = in
 		cfg, err := Load(getenv(env))
 		if err != nil {
 			t.Fatalf("%s: %v", in, err)
 		}
-		if got := cfg.Origin(); got != want {
-			t.Errorf("Origin() for %s = %q, want %q", in, got, want)
+		if got := cfg.Origin(); got != in {
+			t.Errorf("Origin() = %q, want %q", got, in)
 		}
 	}
 }
@@ -111,7 +107,6 @@ func TestOriginDropsDefaultPort(t *testing.T) {
 func TestLoadPublicURL(t *testing.T) {
 	for _, ok := range []string{
 		"https://holler.example.com",
-		"https://holler.example.com/",
 		"https://localhost:8443",
 		"http://localhost:8080",
 		"http://127.0.0.1:8080",
@@ -148,6 +143,9 @@ func TestLoadRefused(t *testing.T) {
 		{"missing public URL", "HOLLER_PUBLIC_URL", ""},
 		{"plain http public URL", "HOLLER_PUBLIC_URL", "http://holler.example.com"},
 		{"public URL with a path", "HOLLER_PUBLIC_URL", "https://example.com/holler"},
+		{"public URL with a trailing slash", "HOLLER_PUBLIC_URL", "https://example.com/"},
+		{"public URL with the default https port", "HOLLER_PUBLIC_URL", "https://example.com:443"},
+		{"public URL with the default http port", "HOLLER_PUBLIC_URL", "http://localhost:80"},
 		{"public URL with a query", "HOLLER_PUBLIC_URL", "https://example.com?x=1"},
 		{"public URL with user info", "HOLLER_PUBLIC_URL", "https://user:pw@example.com"},
 		{"relative public URL", "HOLLER_PUBLIC_URL", "holler.example.org"},

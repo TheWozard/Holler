@@ -127,19 +127,19 @@ func publicURL(v string) (*url.URL, error) {
 	if err != nil || u.Host == "" || u.User != nil {
 		return nil, fmt.Errorf("%s: want an origin such as https://holler.example.com", name)
 	}
-	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("%s: want an origin only, with no path, query or fragment", name)
+	// Centrifugo compares the token issuer and the browser's Origin with
+	// this exact string, so it must already be in origin form.
+	if u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.Fragment != "" || strings.HasSuffix(v, "?") {
+		return nil, fmt.Errorf("%s: want an origin only, with no path (not even a trailing /), query or fragment", name)
+	}
+	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+		return nil, fmt.Errorf("%s: leave out the default port, as browsers do in the Origin header", name)
 	}
 	switch {
 	case u.Scheme == "https":
 	case u.Scheme == "http" && IsLoopbackHost(u.Hostname()):
 	default:
 		return nil, fmt.Errorf("%s: must use https (plain http is only allowed for localhost)", name)
-	}
-	u.Path = ""
-	// Browsers leave a default port out of the Origin header.
-	if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
-		u.Host = u.Hostname()
 	}
 	return u, nil
 }

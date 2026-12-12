@@ -91,7 +91,7 @@ A small Go service, compiled to one binary with the built PWA inside it.
 - **Host sign-in** under `/auth/*` (section 4 below).
 - **`POST /api/sessions`** and **`POST /api/sessions/{id}/token`**: require a signed-in
   host; see data-model section 6. No database: the host secret is an HMAC of the
-  session ID and user ID.
+  session ID and user ID. holler never receives the session's title or language.
 - **In dev mode only, proxies `/connection/websocket`** to Centrifugo. In production
   the edge proxy routes it, and holler isn't on the path of any WebSocket.
 - **`GET /healthz`** for deploy checks.
@@ -373,7 +373,7 @@ Configuration is through environment variables:
 
 | Variable              | Used by     | Purpose                                         |
 |-----------------------|-------------|-------------------------------------------------|
-| `HOLLER_PUBLIC_URL`   | holler, Centrifugo | Holler's public address: builds the OIDC callback URL, is the token issuer, and is the only origin Centrifugo accepts |
+| `HOLLER_PUBLIC_URL`   | holler, Centrifugo | Holler's public origin, such as `https://holler.example.com`: builds the OIDC callback URL, is the token issuer, and is the only origin Centrifugo accepts. Origin form only: no path or trailing `/`, and no default port, because Centrifugo compares it as a string |
 | `HOLLER_ADDR`         | holler      | Listen address (default `:8080`)                |
 | `HOLLER_SESSION_KEY`  | holler      | HMAC key for host secrets: at least 32 random bytes, base64url |
 | `HOLLER_COOKIE_KEYS`  | holler      | Login cookie keys: 64 random bytes each (32 to sign, 32 to encrypt), base64url, comma-separated, newest first |

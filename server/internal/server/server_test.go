@@ -365,6 +365,29 @@ func TestCrossSiteRequestsRefused(t *testing.T) {
 	}
 }
 
+func TestSessionRoutesNeedSignIn(t *testing.T) {
+	h := newHandler(t, prodConfig(t), discard)
+	for _, path := range []string{"/api/sessions", "/api/sessions/q8Zr3vKfT0aW1nYbLx5uHg/token"} {
+		req := httptest.NewRequest("POST", path, strings.NewReader(`{"hostSecret":"x"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("POST %s signed out: %d, want 401", path, rec.Code)
+		}
+		checkSecurityHeaders(t, "POST "+path, rec.Header(), true)
+
+		req = httptest.NewRequest("POST", path, nil)
+		req.Header.Set("Origin", "https://evil.example.com")
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("POST %s cross-site: %d, want 403", path, rec.Code)
+		}
+	}
+}
+
 func TestSignInRoutesWithoutProvider(t *testing.T) {
 	h := newHandler(t, prodConfig(t), discard)
 	if rec := do(h, "GET", "/auth/login", nil); rec.Code != http.StatusServiceUnavailable {

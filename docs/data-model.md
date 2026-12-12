@@ -330,13 +330,19 @@ Without a valid login cookie they return `401`.
 
 ```
 POST /api/sessions
-  body:    { title?, language }
-  returns: { session, hostSecret, token }
+  body:    none
+  returns: 201 { sessionId, hostSecret, token }
 
 POST /api/sessions/{id}/token
-  body:    { hostSecret }
-  returns: { token }        // a fresh token when the old one is about to expire
+  body:    { hostSecret }     // Content-Type: application/json
+  returns: 200 { token }      // a fresh token when the old one is about to expire
+           403 if the secret isn't this user's for this session (one answer for
+               every mismatch, so it doesn't say which)
 ```
+
+- **holler never sees the title or language.** The host builds the `Session` (title,
+  language, `createdAt`, status) on its own device from the `sessionId`, and those
+  details only ever travel inside encrypted messages.
 
 - `sessionId` is 128 bits from `crypto/rand`, as 22 base64url characters. It can't be
   guessed.
@@ -349,10 +355,18 @@ POST /api/sessions/{id}/token
   hour. holler signs it with its private key. Centrifugo has only the public key, so it
   can check tokens but never create them.
 - Its claims: `sub` is the host's user ID, `iss` is holler's public URL, `aud` is
-  `centrifugo`, plus `exp`. Centrifugo refuses a token with the wrong `iss` or `aud`.
-- The token allows publishing to `meta:<id>` and `seg:<id>`, and reading presence
-  stats on `seg:<id>`, and nothing else. The Centrifugo client asks for a new one
-  before it expires.
+  `centrifugo`, plus `iat` and `exp`. Centrifugo refuses a token with the wrong `iss`
+  or `aud`.
+- Its rights are in Centrifugo's `caps` claim, and nothing else in the token grants
+  any (no `channels`, `subs` or `info` claims):
+  ```json
+  "caps": [
+    { "channels": ["meta:<id>", "seg:<id>"], "allow": ["pub"] },
+    { "channels": ["seg:<id>"], "allow": ["prs"] }
+  ]
+  ```
+  That's publishing to the session's two channels, and presence and presence stats on
+  `seg:<id>`. The Centrifugo client asks for a new token before it expires.
 - The host keeps `hostSecret` in memory only. Viewers never call the API.
 - holler never receives the encryption key.
 
