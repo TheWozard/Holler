@@ -88,7 +88,11 @@ Rules:
 - Once `final` is true, the segment doesn't change.
 - At most one segment is non-final at a time: the one currently being spoken.
 - Viewers keep a `Map<SegmentId, Segment>` and render it ordered by `id`. If an update
-  has a `rev` lower than the one the viewer already holds, the viewer drops it.
+  has a `rev` lower than or equal to the one the viewer already holds, the viewer drops
+  it, and it ignores any update to a segment it holds as final.
+- When a segment arrives, the viewer treats any earlier segment it holds that is still
+  non-final as final. The host has moved on, so that segment's final update was missed
+  (for example during a reconnect) and it won't change again.
 
 This keeps viewers simple. They never splice text; they replace whole segments.
 
@@ -133,6 +137,7 @@ interval, acting like a real provider:
 
 - Every 300 ms it adds one word to the current utterance and emits an interim result.
 - After 8–20 words (random), it emits the utterance as final and starts a new one.
+- When stopped, it emits the utterance in progress as final, as real providers do.
 - It doesn't use the microphone, so the stub works without a microphone permission.
 
 The timings are settings, so the stub can also be used to load-test with fast updates.
@@ -166,12 +171,14 @@ When the host publishes:
   the viewer count changes. `ended` is the last message of a session.
 - **`segment`:** on each segment update. Interim results can come several times per
   second, so the host merges updates to the same segment and publishes at most once
-  per 250 ms. A final result is published immediately.
+  per 250 ms: an interim update waits up to 250 ms, and later ones replace it. A final
+  result is published immediately and replaces any interim update still waiting.
 
 Viewers send nothing. Connection health, reconnects and viewer counting are the
 transport's job, not part of the messages.
 
-Viewers ignore unknown `type` values and unknown fields. A viewer that receives a
+Viewers ignore unknown `type` values and unknown fields, and drop a message whose
+known fields have the wrong type. A viewer that receives a
 message with a higher `v` (see `WireMessage` below) than it supports shows "please
 reload".
 
