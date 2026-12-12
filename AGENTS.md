@@ -1,0 +1,157 @@
+# AGENTS.md
+
+Guidance for coding agents working in this repository. People are welcome to read it
+too.
+
+## Project
+
+Holler is live transcription that anyone in the room can read on their phone. A
+signed-in host starts a session, Holler shows a QR code, and viewers read the
+transcript live in the browser.
+
+Read these before changing anything:
+
+- [docs/architecture.md](docs/architecture.md): components, tech stack, scaling,
+  deployment
+- [docs/data-model.md](docs/data-model.md): sessions, segments, messages, encryption,
+  Centrifugo setup
+- [docs/plan.md](docs/plan.md): the v1 build steps and the tests each one needs
+- [docs/considerations.md](docs/considerations.md): options already ruled out. Don't
+  reintroduce them without discussion
+- [docs/fast-follow.md](docs/fast-follow.md): features planned after v1. Don't build
+  them as part of v1
+
+**Status:** design stage. No code yet. Work follows the steps in `docs/plan.md`.
+
+## Layout (planned)
+
+```
+web/        Svelte 5 + TypeScript PWA (host and viewer views)
+server/     Go service "holler" (serves the app, sign-in, session API, tokens)
+deploy/     Caddy and Centrifugo config
+tools/      load-test tool
+docs/       design docs
+```
+
+## Commands (planned)
+
+These come from `docs/plan.md` step 1. Update this section when they exist.
+
+| Task | Command |
+|---|---|
+| Start everything for development | `just dev` |
+| All tests | `just test` |
+| Go tests | `cd server && go test ./...` |
+| Web unit tests | `cd web && npm test` |
+| Type checks | `cd web && npm run check` |
+| End-to-end tests | `just e2e` |
+| Generate dev keys | `just keys` |
+
+Run the tests for the area you changed before saying a task is done.
+
+## Ground rules
+
+These come from the design. Breaking one is a bug, even if tests pass.
+
+- **The front end stays minimal.** Effort goes into a secure, stable, scalable
+  backend.
+- **Transcripts are end-to-end encrypted.** Only `web/src/lib/crypto/` touches the
+  session key. Transports and servers handle `WireMessage`s only. Never log, store or
+  send `location.href` or the URL fragment.
+- **Only the host publishes.** Every permission rule needs a negative test: someone
+  else tries and is refused.
+- **No state in server memory.** holler and Centrifugo run as several copies. Anything
+  stateful goes in shared storage (Redis now, Postgres later), never in a process.
+- **holler never reads transcripts** and never receives the encryption key.
+- **Image versions are pinned exactly** in `docker-compose.yml`. No `latest`, no
+  major-only tags.
+- **Backend-specific code stays behind the transport interfaces.** Only
+  `web/src/lib/transport/centrifugo/` imports the Centrifugo client.
+
+## License
+
+Holler is `AGPL-3.0-only` (see [LICENSE](LICENSE)). The code is open source; the
+hosted service is the business.
+
+- New source files start with an SPDX header: `// SPDX-License-Identifier:
+  AGPL-3.0-only` (or `#` / `<!-- -->` for other file types).
+- New dependencies must have a license compatible with AGPL-3.0: MIT, BSD, ISC,
+  Apache-2.0, MPL-2.0, LGPL, GPL-3.0 or AGPL-3.0. Ask before adding anything else, and
+  never add GPL-2.0-only code.
+- Separate services we only run, such as Redis, Centrifugo and Pocket ID, aren't
+  linked into our code, so their licenses don't affect ours.
+
+## Security
+
+- Never commit secrets: `.env`, private keys and certificates are ignored. Put
+  example values in `.env.example`.
+- Don't put keys, tokens, cookies or transcript text in logs, test fixtures or error
+  messages.
+- Treat everything a host publishes as untrusted on the viewer: render as text, never
+  as HTML.
+- Report a security concern in your summary even if it's outside the task.
+
+## Code style
+
+- **Go:** `gofmt` and `go vet` clean. Standard library first; dependencies are listed
+  in the tech stack. Errors are wrapped with context, never ignored.
+- **TypeScript:** strict mode. Shared types live in `web/src/lib/protocol/`. No `any`.
+- **Svelte:** Svelte 5 runes. Stock daisyUI components; no custom design work.
+- Keep docs in step: if a change alters behavior described in `docs/`, update the doc
+  in the same change.
+
+## Commits
+
+Use [Conventional Commits](https://www.conventionalcommits.org/):
+
+```
+<type>(<scope>): <summary>
+
+<body: what changed and why>
+
+<footer: BREAKING CHANGE: …, Refs: …>
+```
+
+**Types:** `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `build`, `ci`, `chore`,
+`style`, `revert`.
+
+**Scopes:** `web`, `server`, `auth`, `api`, `crypto`, `transport`, `centrifugo`,
+`caddy`, `deploy`, `loadtest`, `docs`. Leave the scope out if none fits.
+
+**Rules:**
+
+- Summary in the imperative mood, lowercase, no period, 72 characters at most:
+  `feat(auth): check nonce in oidc callback`.
+- The body says why, not just what. Wrap it at 72 characters.
+- One logical change per commit. Tests go in the same commit as the code they cover.
+- Mark breaking changes with `!` after the type or scope, and a `BREAKING CHANGE:`
+  footer. A change to the message protocol (`v`) or the token claims counts.
+- Every commit builds and passes tests.
+- No attribution trailers such as `Co-Authored-By` for agents or tools.
+
+**Agents:** don't commit, amend, rebase or push unless asked. Before committing,
+propose the message and wait for confirmation.
+
+Examples:
+
+```
+feat(crypto): seal and open messages with aes-256-gcm
+
+Binds each message to its session with the AAD holler:1:<sessionId>,
+so a message copied from another session fails to decrypt.
+```
+
+```
+fix(centrifugo)!: refuse presence requests from viewers
+
+BREAKING CHANGE: anonymous clients can no longer call presence on seg:
+channels. The host uses presence stats through its token.
+```
+
+## Branches and pull requests
+
+- Branch from `main`: `<type>/<short-description>`, for example
+  `feat/oidc-login`.
+- Pull request titles follow the commit format.
+- A pull request names the `docs/plan.md` step it belongs to, and lists the tests that
+  cover it.

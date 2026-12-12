@@ -1,0 +1,41 @@
+# Secrets and local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.claude/settings.local.json
+
+# Go
+/server/holler
+/bin/
+*.test
+*.out
+coverage.*
+
+# Web
+node_modules/
+/web/dist/
+/web/.svelte-kit/
+/web/dev-dist/
+*.tsbuildinfo
+
+# Test output
+/web/coverage/
+/web/playwright-report/
+/web/test-results/
+/tools/loadtest/results/
+
+# Local data from Docker volumes
+/data/
+
+# Logs and temp files
+*.log
+tmp/
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp

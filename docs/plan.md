@@ -1,0 +1,270 @@
+# V1 plan
+
+The steps to build the v1 demo, and the tests that show each step works. The design is
+in [architecture.md](architecture.md) and [data-model.md](data-model.md).
+
+---
+
+## Goal
+
+A working demo of the core idea: a signed-in host starts a session, viewers scan a QR
+code and read the transcript live on their phones. Transcription is the
+`LoremProvider` stub.
+
+The **front end is as simple as it can be**. Most of the work goes into a backend that
+is:
+
+- **Secure:** only the host can publish, servers can't read transcripts, and every
+  security rule in the docs has a test that tries to break it.
+- **Stable:** reconnects, restarts and deploys don't end sessions or lose messages
+  that viewers were meant to get.
+- **Scalable:** runs as several copies of holler and Centrifugo from the start, and is
+  load-tested before the demo.
+
+## Rules for every step
+
+- **A step is done when its tests pass in CI**, not when the code works by hand.
+- **Security rules get negative tests.** Each "only X can do Y" has a test where
+  someone else tries and is refused.
+- **Integration tests use real services.** Centrifugo, Redis and Caddy run in Docker
+  Compose. Mocks are only for unit tests.
+- **Everything runs with two copies** of holler and Centrifugo in the end-to-end tests,
+  so nothing can quietly depend on a single server.
+
+---
+
+## The front end, kept minimal
+
+Two pages, stock daisyUI components, no custom design.
+
+**Host (`/`)**
+- Signed out: a "Sign in" button.
+- Signed in: a title field (optional) and a "Start" button.
+- Live: the QR code, the join link with a copy button, connection state, viewer count,
+  the transcript as it's sent, and an "End" button.
+
+**Viewer (`/j/<id>#<key>`)**
+- The session title and status, the transcript, and connection state.
+- Messages for: link has no key or the wrong key, session ended, and "please reload"
+  for a newer protocol version.
+
+Not in v1: settings, history, themes, animations, an install prompt beyond what
+vite-plugin-pwa gives by default.
+
+---
+
+## Decided before starting
+
+These are recorded in the docs, and the steps below build them:
+
+| Decision | Choice | Where |
+|---|---|---|
+| How holler signs Centrifugo tokens | ES256 key pair: holler keeps the private key, Centrifugo has only the public key | data-model section 6 |
+| Token claims Centrifugo checks | Signature, `exp`, `iss` (holler's public URL) and `aud` (`centrifugo`) | data-model section 6 |
+| Session ID | 128 bits from `crypto/rand`, 22 base64url characters | data-model sections 1 and 6 |
+| Host secret input | Session ID and user ID, each preceded by its length | data-model section 6 |
+| Centrifugo engine | Redis | architecture.md, "Scaling" |
+| Image versions | Exact tags: Centrifugo `v6.10.5`, Redis `8.12.2-alpine`, Caddy `2.11.9-alpine`, Pocket ID `v3.0.0` | architecture.md, "Tech stack" |
+
+---
+
+## Steps
+
+### 1. Repo skeleton and CI
+
+- `justfile`, `docker-compose.yml`, Go module in `server/`, Svelte app in `web/`.
+- CI runs on every push: Go tests and `go vet`, `govulncheck`, Vitest,
+  `svelte-check`, `npm audit`, and a secrets scan.
+- Compose starts Caddy, holler, Centrifugo, Redis and Pocket ID, all with health
+  checks, each image pinned to the exact version above.
+- Generate the ES256 key pair for local dev with a `just` task; the private key goes in
+  `.env`, which isn't committed.
+
+**Tests**
+- CI passes on the empty project.
+- CI fails if any image in `docker-compose.yml` uses `latest` or a tag without a full
+  version.
+- `docker compose up` brings every container to healthy.
+
+### 2. Protocol, encryption and segment store (`web/src/lib/`)
+
+- Types: `Session`, `Segment`, `HostMessage`, `WireMessage`.
+- `crypto/`: generate a key, encrypt (seal) and decrypt (open) messages with
+  AES-256-GCM and the AAD `holler:1:<sessionId>`.
+- `transcript/`: the segment store, `rev` handling, and merging to one publish per
+  250 ms.
+- `provider/lorem/`: `LoremProvider`, with timings as settings.
+
+**Tests** (Vitest)
+- Encryption: a message round-trips. Each of these fails to decrypt: wrong key, one
+  changed byte, a different session ID, and a missing or malformed field.
+- A new IV for every message (no repeats over 100,000 messages).
+- Key encoding: 32 bytes ↔ 43 base64url characters, and bad lengths are rejected.
+- Segment store: lower `rev` is dropped, final segments never change, at most one
+  non-final segment, and render order follows `id`.
+- Merging: many interim updates in 250 ms produce one publish, and a final result is
+  published immediately.
+- Unknown `type` and unknown fields are ignored, and a higher `v` is reported.
+
+### 3. holler server basics
+
+- Config loaded from the environment at startup. holler refuses to start if a key is
+  missing or too short.
+- `GET /healthz`. Serves the built app, with `index.html` for `/j/*`.
+- Security headers on every response: CSP, HSTS, `Referrer-Policy: no-referrer`,
+  `X-Content-Type-Options: nosniff`, `frame-ancestors 'none'`.
+- Request body size limits. Structured logs that never include cookies, tokens or
+  request bodies.
+
+**Tests** (`go test`)
+- Startup fails for each missing or weak key.
+- Every route returns the security headers.
+- Oversized bodies are refused.
+- Log output from a full request contains no cookie or token values.
+
+### 4. Host sign-in (OIDC)
+
+- `/auth/login`, `/auth/callback`, `/auth/logout`, `/api/me`.
+- `state`, `nonce` and PKCE verifier in a short-lived signed cookie.
+- User ID is `iss` + `sub`.
+- Login cookie: `__Host-` name prefix, `HttpOnly`, `Secure`, `SameSite=Lax`, 12 hours,
+  with key rotation supported.
+- `POST` endpoints check the `Origin` header.
+
+**Tests** (`go test` against a fake OIDC provider)
+- The happy path sets the cookie, and `/api/me` returns the user.
+- Each is refused: wrong `state`, wrong `nonce`, a reused code, an ID token from
+  another issuer or audience, an expired ID token.
+- A tampered, expired, or unknown-key cookie gets `401`.
+- A cookie made with the old key still works after rotation, until that key is
+  removed.
+- A cross-origin `POST` is refused.
+- A login started on one holler instance finishes on another.
+
+### 5. Sessions and Centrifugo tokens
+
+- `POST /api/sessions` and `POST /api/sessions/{id}/token`, as in data-model
+  section 6.
+- Tokens: `sub`, `exp` (1 hour), `aud`, `iss`, and permissions for this session's two
+  channels only.
+
+**Tests** (`go test`)
+- Both endpoints return `401` without a login cookie.
+- The session ID has the agreed length and alphabet.
+- A token's permissions cover exactly `meta:<id>` and `seg:<id>`, and nothing else.
+- Token renewal is refused for: another user's host secret, a changed secret, a
+  secret for another session ID, and a signed-out user.
+- Host secrets can't be confused by moving characters between the session ID and the
+  user ID.
+
+### 6. Centrifugo and Redis
+
+- `deploy/centrifugo/config.json`: Redis engine, the `meta` and `seg` namespaces
+  (history size 1, 2 h TTL, presence on `seg`), anonymous connect and subscribe, no
+  client publishing without token permission, no presence for viewers,
+  `allowed_origins`, a channel limit per connection, a message size limit, and the
+  token checks from "Decided before starting".
+
+**Tests** (Go integration tests against Centrifugo and Redis in Compose)
+- Refused:
+  - an anonymous client publishing
+  - a viewer asking for presence or presence stats
+  - a host token publishing to another session's channels
+  - expired tokens, tokens signed with another key, and tokens with the wrong
+    `aud` or `iss`
+  - a connection from another origin
+  - a connection subscribing to more than 2 channels
+  - a message over the size limit
+- Allowed: a host publishing and reading presence stats on its own session.
+- A new subscriber receives the last message on each channel first.
+- With two Centrifugo nodes: a message published on node A reaches a viewer on
+  node B, and a viewer joining on node B gets the last message.
+- Redis holds only ciphertext: scan its keys after a session and find no plain text.
+
+### 7. Edge proxy (Caddy)
+
+- `deploy/caddy/Caddyfile`: HTTPS, `/connection/websocket` to Centrifugo and the rest
+  to holler, load balancing across copies, health checks, client IP passed on, idle
+  timeouts longer than Centrifugo's ping interval.
+
+**Tests** (integration)
+- Each path reaches the right service.
+- A WebSocket stays open for 10 minutes with no messages.
+- After `--scale holler=2 --scale centrifugo=2`, requests reach every copy.
+- A stopped copy stops getting traffic once its health check fails.
+- holler and Centrifugo see the client's real IP.
+
+### 8. Transport adapters
+
+- `transport/centrifugo/` (the real adapters) and an in-memory pair for tests.
+- Encryption sits in shared code around `publish` and `onMessage`.
+
+**Tests**
+- One contract test suite for the six requirements in data-model section 5. It runs
+  against both the in-memory pair (Vitest) and the Centrifugo pair (against Compose).
+- Token renewal happens before expiry with no gap in publishing.
+- `ConnectionState` goes through `reconnecting` and back to `connected` when the
+  connection drops.
+
+### 9. Minimal UI
+
+- The two pages described above.
+
+**Tests** (Playwright, mobile viewport, against Compose with two copies of each
+service)
+- Sign in, start, open the join link in a second browser, and see the text arrive.
+- The viewer shows the title, status changes and the ended state.
+- A link without a key, or with a wrong key, shows "This link is incomplete".
+- A viewer joining mid-session sees the sentence in progress.
+- No plain text in any WebSocket frame (the test watches the frames).
+- The QR code decodes to the exact join link.
+
+### 10. Resilience
+
+**Tests** (Playwright and scripts, two copies of each service)
+- Stop the Centrifugo node a viewer is on: the viewer reconnects to the other node and
+  keeps receiving.
+- Stop the Centrifugo node the host is on: the host reconnects and keeps publishing.
+- Restart every holler instance mid-session: token renewal still works.
+- Restart Redis: clients reconnect, publishing resumes, and the behavior is written
+  down in architecture.md.
+- A rolling deploy of all services during a session: the session keeps going.
+
+### 11. Load testing
+
+A small Go tool in `tools/loadtest/` that runs many simulated viewers with the
+Centrifugo Go client, and hosts using `LoremProvider` timings sped up.
+
+**Scenarios**
+- One session with 5,000 viewers.
+- 200 sessions with 25 viewers each.
+- 1,000 viewers joining within 10 seconds, as at the start of a talk.
+
+**Measure:** time from publish to delivery (p50 and p95), CPU and memory per service,
+Redis load, and the cost of the viewer-count check.
+
+**Done when** results are written down in this file, with any limits found, and
+delivery p95 stays under 500 ms in every scenario.
+
+### 12. Security pass
+
+- Walk through each "What it doesn't protect" item in data-model section 4 and each
+  security rule in the docs, and check a test covers it.
+- Run a scanner such as OWASP ZAP (baseline scan) against the deployed demo.
+- Check logs from a full run for keys, tokens, cookies and transcript text.
+- Confirm no container port other than Caddy's is reachable from outside.
+
+### 13. Demo deployment
+
+- A host, DNS for Holler and Pocket ID, HTTPS, `.env` with fresh keys, Pocket ID backups.
+- A smoke test after each deploy: sign in, start a session, a viewer sees text.
+
+---
+
+## Definition of done for v1
+
+- Every step's tests pass in CI.
+- The end-to-end, resilience and load tests pass with two copies of holler and
+  Centrifugo.
+- Load test results are recorded here.
+- The docs match what was built.

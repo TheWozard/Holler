@@ -1,0 +1,389 @@
+# Holler architecture
+
+How Holler is built: the parts, the tech stack, and how they run. The data model and
+message formats are in [data-model.md](data-model.md).
+
+---
+
+## Overview
+
+```
+          phone / laptop (host)                     phones (viewers)
+        ┌────────────────────────┐              ┌──────────────────────┐
+        │ Holler PWA — host view │              │ Holler PWA — viewer  │
+        │  LoremProvider (stub)  │              │  view (/j/<id>)      │
+        └──────┬──────────┬──────┘              └──────────┬───────────┘
+   HTTP: create│          │ WebSocket: publish             │ WebSocket: subscribe
+   session,    │          │                                │
+   tokens      ▼          ▼                                ▼
+        ┌──────────────────────────────────────────────────────────────┐
+        │ edge proxy (Caddy): HTTPS, one origin, load balancing        │
+        └───────┬──────────────────────────────────────┬───────────────┘
+   /, /auth,    │                                      │ /connection/websocket
+   /api         ▼                                      ▼
+        ┌──────────────────────┐               ┌──────────────────────┐
+        │ holler (Go) × N      │               │ Centrifugo × N       │
+        │ • serves the PWA     │               │ pub/sub; keeps the   │
+        │ • /auth: sign-in     │               │ last message per     │
+        │ • /api: sessions,    │               │ channel; counts      │
+        │   host tokens        │               │ connections          │
+        └───────┬──────────────┘               └──────────┬───────────┘
+                │ OIDC                                    │
+        ┌───────▼──────┐                           ┌──────▼──────┐
+        │  Pocket ID   │ login provider            │    Redis    │ shared by all
+        └──────────────┘ (own hostname)            └─────────────┘ Centrifugo nodes
+```
+
+The app is served from **one origin**: the edge proxy sends WebSocket traffic to
+Centrifugo and everything else to holler. So there's no CORS setup and one URL in the
+QR code. The login provider is the exception: it has its own hostname, and only hosts
+ever visit it.
+
+holler and Centrifugo can run as **several copies** (`× N`). Redis and Pocket ID run
+as one each. The demo runs one copy of everything, but nothing assumes that. See [Scaling](#scaling).
+
+Transcript messages are **encrypted end to end**. The host's browser makes a key for
+each session and puts it in the QR link after `#`, which browsers never send to a
+server. holler and Centrifugo pass on encrypted messages they can't read. Details are
+in data-model section 4.
+
+---
+
+## Components
+
+### 1. Holler PWA (`web/`)
+
+One app with two views:
+
+| Route      | View   | Does                                                       |
+|------------|--------|------------------------------------------------------------|
+| `/`        | Host   | Sign in, start a session, show the QR code, run the provider, publish |
+| `/j/<id>`  | Viewer | Subscribe and show the transcript live                     |
+
+Internal structure, with each boundary from the data model as its own folder:
+
+```
+web/src/
+  lib/
+    protocol/      Session, Segment, HostMessage, WireMessage types (shared by host and viewer)
+    crypto/        session key, encrypt and decrypt messages (Web Crypto)
+    transport/     HostTransport, ViewerTransport interfaces
+      centrifugo/  the demo adapters
+    provider/      TranscriptionProvider interface
+      lorem/       LoremProvider stub
+    transcript/    segment store: apply updates, merge to one publish per 250 ms
+  routes/
+    host/          host UI
+    viewer/        viewer UI
+```
+
+Only `transport/centrifugo/` imports the Centrifugo client library. Only the host
+route creates a provider. The UI depends on the interfaces, never on the adapters.
+Transports only ever handle encrypted messages; `crypto/` is the only code that
+touches the key.
+
+### 2. holler server (`server/`)
+
+A small Go service, compiled to one binary with the built PWA inside it.
+
+- **Serves the PWA**, with `index.html` for any route the app handles (`/j/*`).
+- **Host sign-in** under `/auth/*` (section 4 below).
+- **`POST /api/sessions`** and **`POST /api/sessions/{id}/token`**: require a signed-in
+  host; see data-model section 6. No database: the host secret is an HMAC of the
+  session ID and user ID.
+- **In dev mode only, proxies `/connection/websocket`** to Centrifugo. In production
+  the edge proxy routes it, and holler isn't on the path of any WebSocket.
+- **`GET /healthz`** for deploy checks.
+
+It never reads or stores transcript messages, and it couldn't: it never has the key.
+Every response carries security headers: CSP, HSTS, `X-Content-Type-Options: nosniff`,
+`frame-ancestors 'none'`, and `Referrer-Policy: no-referrer`. The last is a backstop
+so the link, with its key, is never sent to another site.
+
+### 3. Centrifugo
+
+An off-the-shelf real-time server, run from its official Docker image with a config
+file kept in the repo (`deploy/centrifugo/config.json`). It is the only part that
+handles transcript traffic, and it only sees encrypted messages. Its setup is in
+data-model section 6.
+
+It uses its **Redis engine**: Redis carries messages between Centrifugo nodes and
+holds each channel's last message and the presence data. A message the host publishes
+on one node reaches viewers on every node. Redis only holds short-lived data (2 hours
+at most), so it needs no backups.
+
+### 4. Host sign-in (OIDC)
+
+Hosts sign in with **OpenID Connect**. The Go server uses only standard OIDC, so the
+provider is configuration (issuer URL, client ID, client secret), not code. The demo
+runs **Pocket ID**, a small self-hosted provider where users sign in with passkeys.
+
+The Go server handles the whole login ("backend for frontend"). Login tokens never
+reach browser JavaScript.
+
+```
+GET  /auth/login      redirect to the provider (authorization code flow with PKCE)
+GET  /auth/callback   check the provider's response, set the login cookie, go to /
+POST /auth/logout     clear the login cookie
+GET  /api/me          { userId, name } for the signed-in host, or 401
+```
+
+- **Login cookie:** signed and encrypted, with the `__Host-` name prefix, `HttpOnly`,
+  `Secure`, `SameSite=Lax`, valid for 12 hours. It holds the user ID and display name.
+  No server-side session store. Old cookie keys keep working during key rotation.
+- **Cross-site requests:** every `POST` checks the `Origin` header and refuses requests
+  from other sites.
+- **Login in progress:** the `state`, `nonce` and PKCE verifier are kept in a
+  short-lived signed cookie, not in memory, so any holler instance can finish a login
+  another one started.
+- **What the host UI does:** on load, it calls `/api/me`. On a `401` it shows
+  "Sign in", which links to `/auth/login`.
+- **Viewers** never sign in and never touch `/auth`.
+- **Who can host:** any user the provider lets sign in. In Pocket ID that's the users
+  an admin has added, so the provider decides who can host. This is a v1 shortcut:
+  after the demo, hosting is tied to a customer's license
+  ([fast-follow.md](fast-follow.md) section 1).
+- **User ID:** the provider's issuer plus its `sub` claim (`iss` + `sub`), because a
+  `sub` is only unique within one provider.
+
+### 5. Edge proxy (Caddy)
+
+Caddy sits in front of everything. It provides HTTPS with automatic certificates,
+routes `/connection/websocket` to Centrifugo and everything else to holler, and
+balances load across the copies of each. Its config is kept in the repo
+(`deploy/caddy/Caddyfile`).
+
+---
+
+## Scaling
+
+The demo runs on one machine, but it is built to run on several without design
+changes.
+
+- **holler keeps no state.** The keys come from the environment and are shared by all
+  instances. Logins live in cookies. Any instance can handle any request, so no sticky
+  sessions are needed.
+- **Centrifugo shares state through Redis.** Any node can serve any viewer or host, and
+  a new viewer gets the latest messages from Redis whichever node they reach.
+- **WebSockets skip holler.** holler only handles hosts' requests: creating a session,
+  plus a token renewal every hour. Its load doesn't grow with viewers.
+- **The viewer count uses totals, not a list.** The host asks Centrifugo for presence
+  stats (the number of connections) instead of the full presence list, so the cost
+  doesn't grow with the audience.
+- **Deploys don't end sessions.** When a Centrifugo node stops, its clients reconnect
+  to another one on their own and get the latest messages again. Host token renewal
+  works on any holler instance.
+
+What grows with use, and how to add capacity:
+
+| Part        | Grows with                          | To add capacity                         |
+|-------------|-------------------------------------|-----------------------------------------|
+| Centrifugo  | Connections and messages sent out   | More nodes                              |
+| Redis       | Messages published, times the number of Centrifugo nodes | A bigger instance, then Centrifugo's Redis sharding |
+| holler      | Hosts only                          | More instances                          |
+| Pocket ID   | Sign-ins only                       | A managed login provider, when needed   |
+
+Anything added later that keeps state, such as licenses or rate-limit counters, goes
+in shared storage (Postgres or Redis), never in an instance's memory.
+
+---
+
+## Tech stack
+
+| Layer               | Choice                                   | Why |
+|---------------------|------------------------------------------|-----|
+| Front-end language  | TypeScript                               | Typed message formats across host and viewer |
+| Front-end framework | Svelte 5                                 | Small bundles for phones; same as link-server |
+| Build tool          | Vite                                     | Fast dev server; standard for Svelte |
+| Styling             | Tailwind CSS + daisyUI                   | Same as link-server; quick, consistent UI |
+| Icons               | lucide-svelte                            | Same as link-server |
+| PWA                 | vite-plugin-pwa                          | Manifest and service worker, so the app can be installed |
+| Real-time client    | `centrifuge` (official JS client)        | Reconnect and token refresh built in |
+| QR codes            | `qrcode` (npm)                           | Draws the join link to a canvas or SVG, offline |
+| Encryption          | Web Crypto API (built into browsers)     | AES-256-GCM with no extra library |
+| Server language     | Go                                       | One static binary; same as our other projects |
+| HTTP router         | chi                                      | Same as link-server; works with the standard `net/http` |
+| JWT                 | `github.com/golang-jwt/jwt/v5`           | Signs Centrifugo connection tokens (ES256) |
+| OIDC client         | `github.com/coreos/go-oidc/v3` + `golang.org/x/oauth2` | Standard OIDC login; works with any provider |
+| Login cookie        | `github.com/gorilla/securecookie`        | Signs and encrypts the login cookie |
+| Real-time server    | Centrifugo `v6.10.5`                     | Self-hosted pub/sub; see data-model.md |
+| Centrifugo engine   | Redis `8.12.2-alpine`                    | Lets Centrifugo run as several nodes |
+| Edge proxy          | Caddy `2.11.9-alpine`                    | Automatic HTTPS, path routing, load balancing |
+| Login provider      | Pocket ID `v3.0.0`                       | Small self-hosted OIDC provider; passkey sign-in |
+| Task runner         | just                                     | Same as link-server |
+| Containers          | Docker + Docker Compose                  | Runs every part together, locally and deployed |
+
+**Image versions are pinned exactly.** `docker-compose.yml` uses the full version tags
+above, never `latest` or a major-only tag like `v6`. Upgrades are deliberate: change
+the tag, run the full test suite, then deploy. The versions were current in December
+2026.
+
+Browser features the app relies on:
+
+- **WebSocket** (all browsers).
+- **Web Crypto** (`crypto.subtle`) for end-to-end encryption. Browsers only offer it on
+  HTTPS or `localhost`.
+- **Screen Wake Lock**, so the host's screen doesn't sleep mid-session.
+- **`getUserMedia`** for the microphone, once a real provider replaces the stub.
+
+The demo uses none of these: WebRTC, STUN or TURN. holler has no database (Pocket ID
+keeps its own users in SQLite).
+
+---
+
+## Repository layout
+
+```
+Holler/
+  README.md
+  LICENSE                   AGPL-3.0
+  AGENTS.md                 guidance for coding agents (CLAUDE.md imports it)
+  .env.example              every variable below, with placeholder values
+  justfile
+  docker-compose.yml        caddy + holler + centrifugo + redis + pocket-id
+  Dockerfile                builds web/, then the Go binary with web/dist embedded
+  docs/
+    architecture.md
+    data-model.md
+    considerations.md
+    fast-follow.md
+    plan.md
+  web/                      Svelte PWA (package.json, vite.config.ts, src/)
+  server/                   Go module (main.go, internal/…)
+  tools/
+    loadtest/               simulated viewers and hosts for load tests
+  deploy/
+    caddy/Caddyfile
+    centrifugo/config.json
+```
+
+---
+
+## Development
+
+`just dev` starts five things:
+
+1. **Redis** in Docker.
+2. **Centrifugo** in Docker, using Redis, as in production.
+3. **Pocket ID** in Docker, on its own port.
+4. **The Go server** with `go run`, in dev mode. It stands in for the edge proxy: it
+   proxies `/connection/websocket` to Centrifugo and the front end to Vite.
+5. **The Vite dev server**, with hot reload.
+
+You open the Go server's address, so dev uses the same single origin as production.
+
+**Pocket ID setup.** On first run, you create an admin account and an OIDC client for
+Holler in Pocket ID's web UI. The callback URL is `<holler URL>/auth/callback`, and the
+client ID and secret go into `.env`.
+
+**Passkeys need a secure origin.** On `localhost` that's automatic. Anywhere else,
+Pocket ID must be on HTTPS, and passkeys are tied to its hostname, so changing the
+hostname later means re-registering them.
+
+**Testing with real phones.** Phones scanning the QR code need to reach your machine,
+and browsers require HTTPS for Web Crypto, service workers and (later) the microphone.
+Plain `http://<LAN IP>` doesn't work, because viewers can't decrypt the transcript
+without Web Crypto. Use one of these:
+
+- **Tailscale Serve or Funnel**, which gives HTTPS with no certificate setup.
+  link-server already uses Tailscale.
+- **mkcert** for a locally trusted certificate on your LAN.
+
+The QR code is built from the app's own address (`location.origin`), so it works the
+same in either setup.
+
+---
+
+## Testing
+
+| What                                   | Tool                          |
+|----------------------------------------|-------------------------------|
+| Segment store, merging updates, LoremProvider | Vitest                 |
+| Encryption: messages round-trip; wrong key, tampered message or other session ID fail | Vitest |
+| Svelte and TypeScript types            | `svelte-check`, `tsc`         |
+| Go handlers, token signing, host secret checks | `go test` + testify   |
+| Login flow and the auth check on `/api` | `go test` against a fake OIDC provider (`httptest`) |
+| End to end: host publishes, viewer sees text, and no plain text reaches Centrifugo | Playwright, against `docker compose up` |
+| Several servers: the same tests with two holler and two Centrifugo instances, host and viewer on different nodes, and a node restarted mid-session | Playwright, against `docker compose up --scale` |
+
+The transport interfaces make tests easy: an in-memory `HostTransport`/`ViewerTransport`
+pair lets host and viewer logic be tested without Centrifugo.
+
+This table is the overview. The tests required for each build step, including the
+Centrifugo permission tests, resilience tests and load tests, are in
+[plan.md](plan.md).
+
+---
+
+## Deployment (demo)
+
+`docker compose up` on any small Linux host runs the whole system: the `caddy`,
+`holler`, `centrifugo`, `redis` and `pocket-id` containers. Caddy provides HTTPS, or
+Tailscale Funnel can sit in front of it. Pocket ID's data volume holds its users and
+passkeys, so it needs backing up.
+
+To run more copies on one machine: `docker compose up --scale holler=2 --scale
+centrifugo=2`. Across several machines, the same containers run behind a load
+balancer, with one shared Redis.
+
+Pocket ID needs **its own HTTPS hostname** (for example `auth.<domain>`), next to
+Holler's. Its public issuer URL must be reachable both from hosts' browsers and from
+the `holler` container, because OIDC checks that the two match.
+
+Configuration is through environment variables:
+
+| Variable              | Used by     | Purpose                                         |
+|-----------------------|-------------|-------------------------------------------------|
+| `HOLLER_PUBLIC_URL`   | holler      | Holler's public address, used to build the OIDC callback URL |
+| `HOLLER_SESSION_KEY`  | holler      | HMAC key for host secrets                       |
+| `HOLLER_COOKIE_KEYS`  | holler      | Signing and encryption keys for the login cookie |
+| `OIDC_ISSUER_URL`     | holler      | The provider's issuer URL (Pocket ID's public address) |
+| `OIDC_CLIENT_ID`      | holler      | Holler's client ID at the provider              |
+| `OIDC_CLIENT_SECRET`  | holler      | Holler's client secret at the provider          |
+| `HOLLER_TOKEN_SIGNING_KEY` | holler | ES256 private key (PEM) for signing Centrifugo connection tokens |
+| `CENTRIFUGO_URL`      | holler      | Dev mode only: where to proxy WebSockets        |
+
+Centrifugo's config (`deploy/centrifugo/config.json`) holds the matching **public**
+key, the token issuer and audience it accepts, and its Redis address. Centrifugo never
+has a key that can create tokens.
+
+Keys come from the environment or a `.env` file that is not committed. `.env.example`
+lists every variable with placeholder values.
+
+---
+
+## Swapping the backend later
+
+To move from Centrifugo to a managed service (Supabase, Ably, …):
+
+1. Write a new adapter pair in `web/src/lib/transport/<name>/`. Messages stay
+   encrypted, so the new service never sees transcript text either.
+2. Check it against the six requirements in data-model section 5.
+3. If the new service handles publish permissions itself (Supabase does), Centrifugo
+   token signing can go, along with Centrifugo, Redis and the WebSocket route in
+   Caddy. The Go server still serves the app, handles host sign-in and creates
+   sessions.
+
+Nothing in the web app outside `transport/` changes.
+
+## Swapping the login provider later
+
+To move from Pocket ID to Google, Auth0, Okta or any other OIDC provider, register
+Holler as a client there and change the three `OIDC_*` variables. No code changes.
+(GitHub is the exception: its standard login isn't full OIDC, so it would need a
+small special case, or go through a provider like Dex.)
+
+**But this also changes who can host.** In v1, anyone the provider lets sign in can
+host, so with Google that would be any Google account. Licensed hosting
+([fast-follow.md](fast-follow.md) section 1) has to be in place before moving to a
+provider with open sign-up.
+
+---
+
+## Open
+
+- Where the demo is hosted.
+- Which real transcription provider replaces `LoremProvider`, and whether it runs in
+  the browser or needs a server-side proxy to keep its API key secret. If it needs a
+  proxy, that becomes a new endpoint in the Go server. See
+  [fast-follow.md](fast-follow.md) section 2.
