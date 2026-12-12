@@ -61,6 +61,7 @@ build:
 # Start the whole system as deployed, and wait until every container is healthy
 up *args: _require-env
     docker compose up -d --build --wait {{args}}
+    @echo "Holler is up: open https://${HOLLER_SITE_ADDRESS:-localhost}:${HOLLER_HTTPS_PORT:-8443} (accept the local certificate warning)"
 
 # Stop the whole system
 down:
