@@ -70,7 +70,7 @@ func New(cfg config.Config, app fs.FS, logger *slog.Logger) (http.Handler, error
 	h = limitBody(h, MaxBodyBytes)
 	h = sameOrigin(h, cfg.Origin())
 	h = securityHeaders(h, cfg)
-	h = logRequests(h, logger)
+	h = logRequests(h, logger, cfg.BehindProxy, cfg.LogClientIP)
 	return h, nil
 }
 

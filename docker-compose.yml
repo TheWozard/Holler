@@ -38,6 +38,9 @@ services:
       HOLLER_PUBLIC_URL: ${HOLLER_PUBLIC_URL:?run `just keys` to create .env}
       HOLLER_SESSION_KEY: ${HOLLER_SESSION_KEY:?run `just keys` to create .env}
       HOLLER_COOKIE_KEYS: ${HOLLER_COOKIE_KEYS:?run `just keys` to create .env}
+      # holler is only reachable through Caddy, which sets X-Forwarded-For.
+      HOLLER_BEHIND_PROXY: "true"
+      HOLLER_LOG_CLIENT_IP: ${HOLLER_LOG_CLIENT_IP:-false}
       HOLLER_CENTRIFUGO_API_URL: http://centrifugo:9000
       HOLLER_CENTRIFUGO_API_KEY: ${HOLLER_CENTRIFUGO_API_KEY:?run `just keys` to create .env}
       # Optional: host sign-in is off until all three are set.

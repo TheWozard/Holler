@@ -48,6 +48,7 @@ docs/       design docs
 | Web unit tests | `just test-web` (`cd web && npm test`) |
 | Type checks | `just check` (`cd web && npm run check`) |
 | Centrifugo and Redis integration tests (Docker) | `just test-centrifugo` (stop with `just test-centrifugo-down`) |
+| Edge proxy tests: whole stack, two copies of each (Docker) | `just test-edge` (`EDGE_LONG=1` adds a 10-minute test; stop with `just test-edge-down`) |
 | gofmt and go vet | `just lint` |
 | Image pins | `just check-images` |
 | Whole system in Docker, waits for healthy | `just up` (add `--scale holler=2 --scale centrifugo=2`) |

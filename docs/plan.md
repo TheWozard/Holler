@@ -197,12 +197,18 @@ Compose: `just test-centrifugo`)
   to holler, load balancing across copies, health checks, client IP passed on, idle
   timeouts longer than Centrifugo's ping interval.
 
-**Tests** (integration)
-- Each path reaches the right service.
-- A WebSocket stays open for 10 minutes with no messages.
+**Tests** (`go test -tags edge` against the whole stack with two copies of holler and
+Centrifugo: `just test-edge`)
+- Each path reaches the right service, Centrifugo's other endpoints and server API
+  aren't reachable, and only Caddy publishes a port.
+- A WebSocket stays open for 10 minutes with no messages (`EDGE_LONG=1`).
 - After `--scale holler=2 --scale centrifugo=2`, requests reach every copy.
-- A stopped copy stops getting traffic once its health check fails.
-- holler and Centrifugo see the client's real IP.
+- A stopped copy gets no traffic: every request still succeeds.
+- A hung copy (running, but not answering) costs at most one slow request, then gets
+  no traffic. Caddy runs no active health checks for upstreams found in DNS, so its
+  passive checks do this.
+- holler sees the client's real IP, not one the client sends and not Caddy's.
+  Centrifugo doesn't use the client IP for anything, so it isn't checked there.
 
 ### 8. Transport adapters
 
@@ -274,6 +280,9 @@ delivery p95 stays under 500 ms in every scenario.
 ### 13. Demo deployment
 
 - A host, DNS for Holler and Pocket ID, HTTPS, `.env` with fresh keys, Pocket ID backups.
+- Serve Pocket ID at its own hostname through Caddy, with an issuer URL that both
+  hosts' browsers and the holler containers can reach (architecture.md,
+  "Deployment"). The local full stack can't sign in yet: use `just dev` for that.
 - A smoke test after each deploy: sign in, start a session, a viewer sees text.
 
 ---

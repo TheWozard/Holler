@@ -1,14 +1,71 @@
-# Edge proxy: one origin for the app and its WebSockets.
+# Edge proxy: one origin for the app and its WebSockets, load balanced across
+# every copy of holler and Centrifugo (docs/architecture.md, "Edge proxy").
 # HOLLER_SITE_ADDRESS is the public hostname; "localhost" gets a certificate
-# from Caddy's local CA. Plan step 7 adds health checks, timeouts and client
-# IP handling.
+# from Caddy's local CA.
+#
+# Client IP: Caddy trusts no proxy in front of it, so it ignores any
+# X-Forwarded-For a client sends and sets the header to the address it saw.
+# holler takes the last entry (HOLLER_BEHIND_PROXY). If a CDN or load
+# balancer is ever put in front of Caddy, list it in the trusted_proxies
+# option and change holler to skip it too, or holler sees the CDN's address.
+
+{
+	servers {
+		timeouts {
+			# Slow clients can't hold connections open by trickling headers.
+			read_header 10s
+			# Keep-alive between requests. Doesn't apply to WebSockets: once
+			# upgraded, a connection has no idle timeout here, and Centrifugo's
+			# pings (every 25 s) keep it alive through anything in between.
+			idle 2m
+		}
+	}
+}
 
 {$HOLLER_SITE_ADDRESS} {
+	# Only the WebSocket endpoint goes to Centrifugo. Its server API and health
+	# check are on its internal port, which nothing here routes to.
 	handle /connection/websocket {
-		reverse_proxy centrifugo:8000
+		reverse_proxy {
+			# Each Centrifugo copy is a separate upstream, found in Docker's
+			# DNS. A stopped copy leaves DNS, and the list is refreshed often.
+			dynamic a centrifugo 8000 {
+				refresh 5s
+			}
+			# WebSockets are long-lived, so balance by open connections.
+			lb_policy least_conn
+			# A copy that refuses the connection, or accepts it and doesn't
+			# answer within 5 s (hung, failing its health check, but still in
+			# DNS), counts as failed: Caddy tries another copy for up to 10 s,
+			# and skips the failed one for 30 s. This passive check is the only
+			# kind: Caddy runs no active health checks for dynamic upstreams.
+			lb_try_duration 10s
+			fail_duration 30s
+			transport http {
+				dial_timeout 2s
+				response_header_timeout 5s
+			}
+			# A config reload would otherwise close every WebSocket at once.
+			stream_close_delay 5m
+		}
 	}
 
 	handle {
-		reverse_proxy holler:8080
+		reverse_proxy {
+			dynamic a holler 8080 {
+				refresh 5s
+			}
+			lb_policy round_robin
+			# As above. holler answers in well under 8 s: its slowest request
+			# waits at most 5 s for Centrifugo. Caddy retries only GETs once a
+			# request has reached a copy, so a publish is never sent twice; the
+			# host retries it instead.
+			lb_try_duration 10s
+			fail_duration 30s
+			transport http {
+				dial_timeout 2s
+				response_header_timeout 8s
+			}
+		}
 	}
 }

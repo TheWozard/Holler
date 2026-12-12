@@ -116,7 +116,8 @@ whole host, so it would also force HTTPS on the dev server.
 holler refuses to start if a key is missing, too short or the wrong kind, and says
 which variable is wrong without printing its value. It reads request bodies up to
 64 KiB and refuses larger ones. Its request log has the method, path, status, size and
-time only: never headers, cookies, the query string or bodies.
+time only: never headers, cookies, the query string or bodies. It adds the client IP
+only if `HOLLER_LOG_CLIENT_IP=true`.
 
 ### 3. Centrifugo
 
@@ -187,6 +188,35 @@ Caddy sits in front of everything. It provides HTTPS with automatic certificates
 routes `/connection/websocket` to Centrifugo and everything else to holler, and
 balances load across the copies of each. Its config is kept in the repo
 (`deploy/caddy/Caddyfile`).
+
+- **Only `/connection/websocket` reaches Centrifugo.** Its other endpoints, its server
+  API and its health check are never routed, so holler answers those paths with a 404.
+- **Each copy is its own upstream.** Caddy looks up `holler` and `centrifugo` in
+  Docker's DNS every 5 s (`dynamic a`), so `--scale` needs no config change. holler is
+  balanced round robin, and Centrifugo by fewest open connections, because WebSockets
+  are long-lived.
+- **Failed copies are skipped.** A stopped copy leaves Docker's DNS. A copy that
+  refuses a connection, or accepts it and doesn't answer in time (5 s for Centrifugo,
+  8 s for holler), is skipped for 30 s, and the request is tried on another copy for
+  up to 10 s. These are passive checks: Caddy runs no active health checks for dynamic
+  upstreams. A hung copy costs at most one slow request every 30 s. Once a request
+  has reached a copy, Caddy retries only GETs, so a publish is never sent twice; the
+  host retries it.
+- **WebSockets have no idle timeout** at the edge, and Centrifugo pings every 25 s.
+  A config reload keeps open WebSockets for up to 5 minutes instead of closing them
+  all at once.
+- **Client IP.** Caddy trusts no proxy in front of it: it ignores any
+  `X-Forwarded-For` a client sends and sets the header to the address it saw. holler
+  (`HOLLER_BEHIND_PROXY=true`) takes the last entry. It logs it only if
+  `HOLLER_LOG_CLIENT_IP=true`, and will use it for rate limits (plan step 12).
+  Putting a CDN or load balancer in front of Caddy means listing it in Caddy's
+  `trusted_proxies` and changing holler to skip it, or holler would see the CDN's
+  address.
+- `read_header` is limited to 10 s, so slow clients can't hold connections open by
+  trickling headers.
+
+The tests in `server/edge` (`just test-edge`) check all of this against the whole
+stack with two copies of holler and Centrifugo.
 
 ---
 
@@ -404,6 +434,8 @@ Configuration is through environment variables:
 | `HOLLER_SITE_ADDRESS` | Caddy       | The public hostname Caddy serves and gets a certificate for |
 | `HOLLER_HTTPS_PORT`   | Caddy       | Host port for HTTPS (default `8443`)            |
 | `HOLLER_DEV`          | holler      | `true` turns on dev mode; `just dev` sets it    |
+| `HOLLER_BEHIND_PROXY` | holler      | `true` when only the edge proxy can reach holler: the client IP comes from `X-Forwarded-For`. `docker-compose.yml` sets it |
+| `HOLLER_LOG_CLIENT_IP` | holler     | `true` adds the client IP to request logs. Off by default: an IP is personal data |
 | `CENTRIFUGO_URL`      | holler      | Dev mode only: where to proxy WebSockets        |
 | `HOLLER_DEV_WEB_URL`  | holler      | Dev mode only: the Vite dev server, where to proxy the front end |
 

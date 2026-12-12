@@ -3,6 +3,7 @@ package server
 import (
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -94,19 +95,50 @@ func limitBody(next http.Handler, max int64) http.Handler {
 // size and time only: never headers (cookies, tokens), the query string
 // (OIDC codes) or bodies. Browsers never send the URL fragment, where the
 // session key lives.
-func logRequests(next http.Handler, logger *slog.Logger) http.Handler {
+// logRequests logs each request's method, path, status, size and time, and
+// the client IP only if logIP is set. Never headers, cookies, the query
+// string or bodies.
+func logRequests(next http.Handler, logger *slog.Logger, behindProxy, logIP bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
-		logger.Info("request",
+		attrs := []any{
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", rec.status,
 			"bytes", rec.bytes,
 			"ms", time.Since(start).Milliseconds(),
-		)
+		}
+		if logIP {
+			attrs = append(attrs, "ip", clientIP(r, behindProxy))
+		}
+		logger.Info("request", attrs...)
 	})
+}
+
+// clientIP returns the address of the client that sent r. Behind the edge
+// proxy that is the last X-Forwarded-For entry: Caddy ignores the header
+// from clients and sets it to the address it saw, so a client can't choose
+// it. Otherwise, or if the header is missing or not an IP, it is the
+// connection's address.
+func clientIP(r *http.Request, behindProxy bool) string {
+	if behindProxy {
+		xff := r.Header.Values("X-Forwarded-For")
+		if len(xff) > 0 {
+			last := xff[len(xff)-1]
+			if i := strings.LastIndexByte(last, ','); i >= 0 {
+				last = last[i+1:]
+			}
+			if ip, err := netip.ParseAddr(strings.TrimSpace(last)); err == nil {
+				return ip.Unmap().String()
+			}
+		}
+	}
+	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+		return ap.Addr().Unmap().String()
+	}
+	return ""
 }
 
 type statusRecorder struct {

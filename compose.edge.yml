@@ -1,0 +1,8 @@
+# Test override for the edge proxy tests (`just test-edge`). Run it under its
+# own project name (holler-edge) so it never touches the stack from `just up`.
+# holler logs client IPs here, so the tests can check what it sees.
+
+services:
+  holler:
+    environment:
+      HOLLER_LOG_CLIENT_IP: "true"

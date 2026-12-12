@@ -50,10 +50,19 @@ test-centrifugo *args: _require-env
 test-centrifugo-down:
     scripts/test-centrifugo.sh --down
 
+# Edge proxy tests: the whole stack with two copies of holler and Centrifugo
+# (EDGE_LONG=1 adds the 10-minute idle WebSocket test)
+test-edge *args: _require-env
+    scripts/test-edge.sh {{args}}
+
+# Stop the edge test containers
+test-edge-down:
+    scripts/test-edge.sh --down
+
 # Lint and format checks
 lint:
     test -z "$(cd server && gofmt -l .)" || { echo "gofmt needed:"; cd server && gofmt -l .; exit 1; }
-    cd server && go vet ./... && go vet -tags integration ./integration/...
+    cd server && go vet ./... && go vet -tags integration ./integration/... && go vet -tags edge ./edge/...
 
 # Tests for the repo's own scripts
 test-scripts:

@@ -51,6 +51,14 @@ type Config struct {
 	// Dev turns on dev mode: holler proxies WebSockets to Centrifugo and the
 	// front end to the Vite dev server, standing in for the edge proxy.
 	Dev bool
+	// BehindProxy says holler is only reachable through the edge proxy,
+	// which sets X-Forwarded-For to the client's address. holler then takes
+	// the client IP from that header; otherwise from the connection.
+	BehindProxy bool
+	// LogClientIP adds the client IP to request logs. Off by default: an IP
+	// is personal data, and nothing needs it in the logs.
+	LogClientIP bool
+
 	// CentrifugoURL is where WebSockets go in dev mode.
 	CentrifugoURL *url.URL
 	// DevWebURL is the Vite dev server, used in dev mode.
@@ -100,12 +108,12 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.OIDC, err = oidcConfig(getenv)
 	check(err)
 
-	if v := getenv("HOLLER_DEV"); v != "" {
-		cfg.Dev, err = strconv.ParseBool(v)
-		if err != nil {
-			check(errors.New("HOLLER_DEV: want true or false"))
-		}
-	}
+	cfg.Dev, err = boolVar(getenv, "HOLLER_DEV")
+	check(err)
+	cfg.BehindProxy, err = boolVar(getenv, "HOLLER_BEHIND_PROXY")
+	check(err)
+	cfg.LogClientIP, err = boolVar(getenv, "HOLLER_LOG_CLIENT_IP")
+	check(err)
 	if cfg.Dev {
 		cfg.CentrifugoURL, err = devURL("CENTRIFUGO_URL", getenv("CENTRIFUGO_URL"))
 		check(err)
@@ -229,6 +237,19 @@ func cookieKeys(v string) ([][]byte, error) {
 		keys = append(keys, key)
 	}
 	return keys, nil
+}
+
+// boolVar reads an optional true/false setting; unset is false.
+func boolVar(getenv func(string) string, name string) (bool, error) {
+	v := getenv(name)
+	if v == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s: want true or false", name)
+	}
+	return b, nil
 }
 
 func centrifugoAPIURL(v string) (*url.URL, error) {

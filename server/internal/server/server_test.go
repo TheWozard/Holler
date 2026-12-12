@@ -397,3 +397,52 @@ func TestSignInRoutesWithoutProvider(t *testing.T) {
 		t.Errorf("/api/me: %d, want 401", rec.Code)
 	}
 }
+
+func TestClientIP(t *testing.T) {
+	tests := []struct {
+		name        string
+		remote      string
+		xff         []string
+		behindProxy bool
+		want        string
+	}{
+		{"direct", "198.51.100.7:5555", nil, false, "198.51.100.7"},
+		{"direct ignores the header", "198.51.100.7:5555", []string{"203.0.113.9"}, false, "198.51.100.7"},
+		{"behind proxy", "172.18.0.5:40000", []string{"198.51.100.7"}, true, "198.51.100.7"},
+		{"behind proxy takes the last entry", "172.18.0.5:40000", []string{"203.0.113.9, 198.51.100.7"}, true, "198.51.100.7"},
+		{"behind proxy takes the last header", "172.18.0.5:40000", []string{"203.0.113.9", "198.51.100.7"}, true, "198.51.100.7"},
+		{"IPv6", "[2001:db8::1]:5555", nil, false, "2001:db8::1"},
+		{"IPv4-mapped IPv6", "172.18.0.5:40000", []string{"::ffff:198.51.100.7"}, true, "198.51.100.7"},
+		{"no header falls back", "172.18.0.5:40000", nil, true, "172.18.0.5"},
+		{"garbage falls back", "172.18.0.5:40000", []string{"<script>"}, true, "172.18.0.5"},
+		{"empty last entry falls back", "172.18.0.5:40000", []string{"198.51.100.7,"}, true, "172.18.0.5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "/", nil)
+			r.RemoteAddr = tt.remote
+			for _, v := range tt.xff {
+				r.Header.Add("X-Forwarded-For", v)
+			}
+			if got := clientIP(r, tt.behindProxy); got != tt.want {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// The client IP is logged only when the operator asks for it.
+func TestLogClientIP(t *testing.T) {
+	for _, logIP := range []bool{false, true} {
+		var buf bytes.Buffer
+		cfg := prodConfig(t)
+		cfg.BehindProxy, cfg.LogClientIP = true, logIP
+		h := newHandler(t, cfg, slog.New(slog.NewJSONHandler(&buf, nil)))
+		req := httptest.NewRequest("GET", "/healthz", nil)
+		req.Header.Set("X-Forwarded-For", "198.51.100.7")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		if got := strings.Contains(buf.String(), `"ip":"198.51.100.7"`); got != logIP {
+			t.Errorf("LogClientIP=%v: log %s", logIP, buf.String())
+		}
+	}
+}

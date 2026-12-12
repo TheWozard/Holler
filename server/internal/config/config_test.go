@@ -121,6 +121,8 @@ func TestLoadRefused(t *testing.T) {
 		{"short Centrifugo API key", "HOLLER_CENTRIFUGO_API_KEY", strings.Repeat("k", 31)},
 		{"Centrifugo API key with a space", "HOLLER_CENTRIFUGO_API_KEY", strings.Repeat("k", 32) + " x"},
 		{"bad dev flag", "HOLLER_DEV", "maybe"},
+		{"bad behind-proxy flag", "HOLLER_BEHIND_PROXY", "yes please"},
+		{"bad log-IP flag", "HOLLER_LOG_CLIENT_IP", "sometimes"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -149,6 +151,25 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("error doesn't mention %s: %v", name, err)
 		}
+	}
+}
+
+func TestLoadFlags(t *testing.T) {
+	env := validEnv(t)
+	cfg, err := Load(getenv(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BehindProxy || cfg.LogClientIP {
+		t.Errorf("flags on by default: %+v", cfg)
+	}
+	env["HOLLER_BEHIND_PROXY"] = "true"
+	env["HOLLER_LOG_CLIENT_IP"] = "1"
+	if cfg, err = Load(getenv(env)); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.BehindProxy || !cfg.LogClientIP {
+		t.Errorf("flags not read: %+v", cfg)
 	}
 }
 

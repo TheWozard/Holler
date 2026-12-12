@@ -23,7 +23,7 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: go vet
-        run: go vet ./... && go vet -tags integration ./integration/...
+        run: go vet ./... && go vet -tags integration ./integration/... && go vet -tags edge ./edge/...
       - name: go test
         run: go test -race ./...
       - name: govulncheck
@@ -86,6 +86,26 @@ jobs:
       - name: stop
         if: always()
         run: scripts/test-centrifugo.sh --down
+
+  edge:
+    runs-on: ubuntu-24.04
+    needs: [go, web]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.mod
+      - name: create .env
+        run: scripts/keys.sh .env
+      - name: edge proxy tests against two copies of holler and Centrifugo
+        run: scripts/test-edge.sh -v
+      - name: logs
+        if: failure()
+        run: docker compose -p holler-edge -f docker-compose.yml -f compose.edge.yml logs --no-color
+      - name: stop
+        if: always()
+        run: scripts/test-edge.sh --down
 
   compose:
     runs-on: ubuntu-24.04
