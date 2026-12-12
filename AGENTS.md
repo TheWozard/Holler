@@ -152,10 +152,8 @@ BREAKING CHANGE: anonymous clients can no longer call presence on seg:
 channels. The host uses presence stats through its token.
 ```
 
-## Branches and pull requests
+## Pull requests
 
-- Branch from `main`: `<type>/<short-description>`, for example
-  `feat/oidc-login`.
 - Pull request titles follow the commit format.
 - A pull request names the `docs/plan.md` step it belongs to, and lists the tests that
   cover it.
