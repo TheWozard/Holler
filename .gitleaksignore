@@ -1,0 +1,5 @@
+# Known false positives, one gitleaks fingerprint per line. Each needs a reason.
+
+# A PEM-shaped placeholder ("replace-me", no key) in .env.example, since
+# replaced with a plain placeholder.
+838311a63a56721880de2997f635c3274c30c407:.env.example:private-key:17
