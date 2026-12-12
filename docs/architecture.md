@@ -186,6 +186,9 @@ What grows with use, and how to add capacity:
 Anything added later that keeps state, such as licenses or rate-limit counters, goes
 in shared storage (Postgres or Redis), never in an instance's memory.
 
+Ideas for larger scale and lower cost, such as serverless holler and cheaper servers
+for Centrifugo, are in [infrastructure.md](infrastructure.md).
+
 ---
 
 ## Tech stack
@@ -248,6 +251,7 @@ Holler/
     considerations.md
     fast-follow.md
     plan.md
+    infrastructure.md
   web/                      Svelte PWA (package.json, vite.config.ts, src/)
   server/                   Go module (main.go, internal/…)
   tools/

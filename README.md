@@ -35,6 +35,8 @@ The name is Appalachian for a small valley, and for calling out so everyone can 
 - [Considerations](docs/considerations.md): options we looked at and didn't choose
 - [V1 plan](docs/plan.md): build steps and the tests for each
 - [Fast follow](docs/fast-follow.md): features planned right after the v1 demo
+- [Infrastructure ideas](docs/infrastructure.md): ideas for scaling and cutting costs
+  later, not part of v1
 
 ## Status
 

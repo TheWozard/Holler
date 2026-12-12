@@ -20,6 +20,8 @@ Read these before changing anything:
   reintroduce them without discussion
 - [docs/fast-follow.md](docs/fast-follow.md): features planned after v1. Don't build
   them as part of v1
+- [docs/infrastructure.md](docs/infrastructure.md): ideas for scaling and cost later.
+  Not part of v1, but don't make changes that would rule them out
 
 **Status:** design stage. No code yet. Work follows the steps in `docs/plan.md`.
 
