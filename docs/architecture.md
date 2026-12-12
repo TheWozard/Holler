@@ -217,8 +217,11 @@ for Centrifugo, are in [infrastructure.md](infrastructure.md).
 | Containers          | Docker + Docker Compose                  | Runs every part together, locally and deployed |
 
 **Image versions are pinned exactly.** `docker-compose.yml` uses the full version tags
-above, never `latest` or a major-only tag like `v6`. Upgrades are deliberate: change
-the tag, run the full test suite, then deploy. The versions were current in December
+above, never `latest` or a major-only tag like `v6`. The `Dockerfile`'s base images
+follow the same rule (an exact tag, or a digest where the image has no version tag),
+and so do the actions in CI (a commit hash). `just check-images` enforces it for
+images, and CI runs it. Upgrades are deliberate: change the tag, run the full test
+suite, then deploy. The versions were current in December
 2026.
 
 Browser features the app relies on:
@@ -244,7 +247,9 @@ Holler/
   .env.example              every variable below, with placeholder values
   justfile
   docker-compose.yml        caddy + holler + centrifugo + redis + pocket-id
+  compose.dev.yml           dev only: Centrifugo and Pocket ID ports on localhost
   Dockerfile                builds web/, then the Go binary with web/dist embedded
+  scripts/                  dev key generation, image pin check
   docs/
     architecture.md
     data-model.md
@@ -275,6 +280,12 @@ Holler/
 5. **The Vite dev server**, with hot reload.
 
 You open the Go server's address, so dev uses the same single origin as production.
+The containers in dev publish ports on `localhost` only, through `compose.dev.yml`.
+`docker-compose.yml` on its own publishes nothing but Caddy's port, so it can be
+scaled.
+
+Run `just keys` once first: it writes `.env` with fresh keys and won't overwrite an
+existing one.
 
 **Pocket ID setup.** On first run, you create an admin account and an OIDC client for
 Holler in Pocket ID's web UI. The callback URL is `<holler URL>/auth/callback`, and the
@@ -338,18 +349,30 @@ Configuration is through environment variables:
 
 | Variable              | Used by     | Purpose                                         |
 |-----------------------|-------------|-------------------------------------------------|
-| `HOLLER_PUBLIC_URL`   | holler      | Holler's public address, used to build the OIDC callback URL |
+| `HOLLER_PUBLIC_URL`   | holler, Centrifugo | Holler's public address: builds the OIDC callback URL, is the token issuer, and is the only origin Centrifugo accepts |
+| `HOLLER_ADDR`         | holler      | Listen address (default `:8080`)                |
 | `HOLLER_SESSION_KEY`  | holler      | HMAC key for host secrets                       |
 | `HOLLER_COOKIE_KEYS`  | holler      | Signing and encryption keys for the login cookie |
 | `OIDC_ISSUER_URL`     | holler      | The provider's issuer URL (Pocket ID's public address) |
 | `OIDC_CLIENT_ID`      | holler      | Holler's client ID at the provider              |
 | `OIDC_CLIENT_SECRET`  | holler      | Holler's client secret at the provider          |
 | `HOLLER_TOKEN_SIGNING_KEY` | holler | ES256 private key (PEM) for signing Centrifugo connection tokens |
+| `HOLLER_TOKEN_PUBLIC_KEY` | Centrifugo | The matching ES256 public key (PEM)          |
+| `POCKET_ID_URL`       | Pocket ID   | Pocket ID's public address                      |
+| `POCKET_ID_ENCRYPTION_KEY` | Pocket ID | Encrypts Pocket ID's stored data            |
+| `HOLLER_SITE_ADDRESS` | Caddy       | The public hostname Caddy serves and gets a certificate for |
+| `HOLLER_HTTPS_PORT`   | Caddy       | Host port for HTTPS (default `8443`)            |
+| `HOLLER_DEV`          | holler      | `true` turns on dev mode; `just dev` sets it    |
 | `CENTRIFUGO_URL`      | holler      | Dev mode only: where to proxy WebSockets        |
+| `HOLLER_DEV_WEB_URL`  | holler      | Dev mode only: the Vite dev server, where to proxy the front end |
 
-Centrifugo's config (`deploy/centrifugo/config.json`) holds the matching **public**
-key, the token issuer and audience it accepts, and its Redis address. Centrifugo never
-has a key that can create tokens.
+PEM values are kept on one line in `.env`, with `\n` for each line break.
+
+Centrifugo's config (`deploy/centrifugo/config.json`) holds the token audience it
+accepts and its Redis address. The **public** key, the token issuer and the allowed
+origin come from the environment (`docker-compose.yml` maps them to Centrifugo's
+`CENTRIFUGO_*` variables), because each deployment generates its own keys.
+Centrifugo never has a key that can create tokens.
 
 Keys come from the environment or a `.env` file that is not committed. `.env.example`
 lists every variable with placeholder values.

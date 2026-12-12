@@ -1,0 +1,14 @@
+# Edge proxy: one origin for the app and its WebSockets.
+# HOLLER_SITE_ADDRESS is the public hostname; "localhost" gets a certificate
+# from Caddy's local CA. Plan step 7 adds health checks, timeouts and client
+# IP handling.
+
+{$HOLLER_SITE_ADDRESS} {
+	handle /connection/websocket {
+		reverse_proxy centrifugo:8000
+	}
+
+	handle {
+		reverse_proxy holler:8080
+	}
+}

@@ -1,0 +1,19 @@
+{
+  "http_server": {
+    "port": 8000
+  },
+  "health": {
+    "enabled": true
+  },
+  "engine": {
+    "type": "redis",
+    "redis": {
+      "address": ["redis://redis:6379"]
+    }
+  },
+  "client": {
+    "token": {
+      "audience": "centrifugo"
+    }
+  }
+}

@@ -23,31 +23,34 @@ Read these before changing anything:
 - [docs/infrastructure.md](docs/infrastructure.md): ideas for scaling and cost later.
   Not part of v1, but don't make changes that would rule them out
 
-**Status:** design stage. No code yet. Work follows the steps in `docs/plan.md`.
+**Status:** building v1. The repo skeleton and CI (`docs/plan.md` step 1) are in
+place; work follows the steps in `docs/plan.md`.
 
-## Layout (planned)
+## Layout
 
 ```
 web/        Svelte 5 + TypeScript PWA (host and viewer views)
 server/     Go service "holler" (serves the app, sign-in, session API, tokens)
 deploy/     Caddy and Centrifugo config
-tools/      load-test tool
+scripts/    dev key generation, image pin check
+tools/      load-test tool (planned)
 docs/       design docs
 ```
 
-## Commands (planned)
-
-These come from `docs/plan.md` step 1. Update this section when they exist.
+## Commands
 
 | Task | Command |
 |---|---|
+| Generate dev keys (once; writes `.env`) | `just keys` |
 | Start everything for development | `just dev` |
-| All tests | `just test` |
-| Go tests | `cd server && go test ./...` |
-| Web unit tests | `cd web && npm test` |
-| Type checks | `cd web && npm run check` |
-| End-to-end tests | `just e2e` |
-| Generate dev keys | `just keys` |
+| All tests that need no running services | `just test` |
+| Go tests | `just test-go` (`cd server && go test -race ./...`) |
+| Web unit tests | `just test-web` (`cd web && npm test`) |
+| Type checks | `just check` (`cd web && npm run check`) |
+| gofmt and go vet | `just lint` |
+| Image pins | `just check-images` |
+| Whole system in Docker, waits for healthy | `just up` (add `--scale holler=2 --scale centrifugo=2`) |
+| End-to-end tests | `just e2e` (from plan step 9) |
 
 Run the tests for the area you changed before saying a task is done.
 
@@ -75,8 +78,7 @@ These come from the design. Breaking one is a bug, even if tests pass.
 Holler is `AGPL-3.0-only` (see [LICENSE](LICENSE)). The code is open source; the
 hosted service is the business.
 
-- New source files start with an SPDX header: `// SPDX-License-Identifier:
-  AGPL-3.0-only` (or `#` / `<!-- -->` for other file types).
+- No per-file license headers: the LICENSE file covers the whole repo.
 - New dependencies must have a license compatible with AGPL-3.0: MIT, BSD, ISC,
   Apache-2.0, MPL-2.0, LGPL, GPL-3.0 or AGPL-3.0. Ask before adding anything else, and
   never add GPL-2.0-only code.

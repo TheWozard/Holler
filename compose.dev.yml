@@ -1,0 +1,12 @@
+# Development override: publishes Centrifugo and Pocket ID on localhost only,
+# so `go run` (holler in dev mode) and your browser can reach them.
+# Don't use it with --scale: fixed host ports allow one copy each.
+
+services:
+  centrifugo:
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  pocket-id:
+    ports:
+      - "127.0.0.1:1411:1411"

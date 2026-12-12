@@ -40,7 +40,8 @@ The name is Appalachian for a small valley, and for calling out so everyone can 
 
 ## Status
 
-Design stage. The docs above describe the v1 demo. Nothing built yet.
+Building the v1 demo. The docs above describe it, and [the plan](docs/plan.md) tracks
+the steps.
 
 ## Contributing
 

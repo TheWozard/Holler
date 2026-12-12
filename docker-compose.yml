@@ -1,0 +1,96 @@
+# The whole system, as deployed. Only Caddy publishes a port.
+# Image versions are pinned exactly (AGENTS.md); `just check-images` enforces it.
+#
+#   docker compose up -d --wait
+#   docker compose up -d --wait --scale holler=2 --scale centrifugo=2
+#
+# For development, compose.dev.yml adds local-only ports (see `just dev`).
+
+name: holler
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    ports:
+      - "${HOLLER_HTTPS_PORT:-8443}:443"
+    environment:
+      HOLLER_SITE_ADDRESS: ${HOLLER_SITE_ADDRESS:-localhost}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      holler:
+        condition: service_healthy
+      centrifugo:
+        condition: service_healthy
+    healthcheck:
+      # The admin API listens on localhost inside the container only.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  holler:
+    build: .
+    environment:
+      HOLLER_ADDR: ":8080"
+    healthcheck:
+      test: ["CMD", "/holler", "healthcheck"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    restart: unless-stopped
+
+  centrifugo:
+    image: centrifugo/centrifugo:v6.10.5
+    command: ["centrifugo", "--config", "/centrifugo/config.json"]
+    environment:
+      CENTRIFUGO_CLIENT_TOKEN_ECDSA_PUBLIC_KEY: ${HOLLER_TOKEN_PUBLIC_KEY:?run `just keys` to create .env}
+      CENTRIFUGO_CLIENT_TOKEN_ISSUER: ${HOLLER_PUBLIC_URL:?run `just keys` to create .env}
+      CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: ${HOLLER_PUBLIC_URL}
+    volumes:
+      - ./deploy/centrifugo/config.json:/centrifugo/config.json:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  redis:
+    image: redis:8.12.2-alpine
+    # Redis only holds short-lived data (2 hours at most), so nothing is saved
+    # to disk.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  pocket-id:
+    image: ghcr.io/pocket-id/pocket-id:v3.0.0
+    environment:
+      APP_URL: ${POCKET_ID_URL:?run `just keys` to create .env}
+      ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY:?run `just keys` to create .env}
+      TRUST_PROXY: "true"
+    volumes:
+      # Users and passkeys. Back this volume up.
+      - pocket-id-data:/app/data
+    healthcheck:
+      test: ["CMD", "/app/pocket-id", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  caddy-data:
+  pocket-id-data:

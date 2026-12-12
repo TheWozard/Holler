@@ -1,0 +1,74 @@
+set dotenv-load
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+dev_compose := "docker compose -f docker-compose.yml -f compose.dev.yml"
+
+# List recipes
+default:
+    @just --list
+
+# Create .env with fresh development keys (refuses to overwrite)
+keys:
+    scripts/keys.sh .env
+
+# Run Redis, Centrifugo, Pocket ID, holler (dev mode) and Vite; open $HOLLER_PUBLIC_URL
+dev: _require-env
+    {{dev_compose}} up -d --wait redis centrifugo pocket-id
+    trap 'kill 0' EXIT; \
+      (cd web && npm run dev) & \
+      (cd server && HOLLER_DEV=true go run .) & \
+      wait
+
+# Stop the development containers
+dev-down:
+    {{dev_compose}} down
+
+# Run every test that needs no running services
+test: test-go test-web check test-scripts
+
+# Go tests, with the race detector
+test-go:
+    cd server && go test -race ./...
+
+# Web unit tests
+test-web:
+    cd web && npm test
+
+# Type checks for the web app
+check:
+    cd web && npm run check
+
+# Lint and format checks
+lint:
+    test -z "$(cd server && gofmt -l .)" || { echo "gofmt needed:"; cd server && gofmt -l .; exit 1; }
+    cd server && go vet ./...
+
+# Tests for the repo's own scripts
+test-scripts:
+    scripts/check-image-pins.test.sh
+
+# Fail if any image isn't pinned to an exact version
+check-images:
+    scripts/check-image-pins.sh docker-compose.yml compose.dev.yml Dockerfile
+
+# Build the web app and the holler binary with it embedded
+build:
+    cd web && npm run build
+    find server/internal/web/dist -mindepth 1 ! -name .gitkeep -delete
+    cp -R web/dist/. server/internal/web/dist/
+    cd server && CGO_ENABLED=0 go build -trimpath -o ../bin/holler .
+
+# Start the whole system as deployed, and wait until every container is healthy
+up *args: _require-env
+    docker compose up -d --build --wait {{args}}
+
+# Stop the whole system
+down:
+    docker compose down
+
+# End-to-end tests (plan step 9)
+e2e:
+    @echo "No end-to-end tests yet: they arrive in plan step 9." >&2; exit 1
+
+_require-env:
+    @test -f .env || { echo "No .env: run \`just keys\` first." >&2; exit 1; }

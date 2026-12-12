@@ -1,0 +1,12 @@
+# Keep secrets, local state and build output out of the image build.
+.git
+.env
+.env.*
+*.pem
+*.key
+**/node_modules
+web/dist
+server/internal/web/dist/*
+!server/internal/web/dist/.gitkeep
+docs
+tools/loadtest/results
