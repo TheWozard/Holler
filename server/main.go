@@ -25,18 +25,20 @@ import (
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
-	cfg, err := config.Load(os.Getenv)
-	if err != nil {
-		logger.Error("load config", "err", err)
-		os.Exit(1)
-	}
-
+	// The health check only needs the address, not the keys.
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		if err := healthcheck(cfg.Addr); err != nil {
+		if err := healthcheck(config.Addr(os.Getenv)); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		return
+	}
+
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		// The error names each bad variable, never its value.
+		logger.Error("holler can't start: bad config", "err", err)
+		os.Exit(1)
 	}
 
 	if err := run(cfg, logger); err != nil {
@@ -56,6 +58,8 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -63,7 +67,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 
 	errc := make(chan error, 1)
 	go func() {
-		logger.Info("listening", "addr", cfg.Addr, "dev", cfg.Dev)
+		logger.Info("listening", "addr", cfg.Addr, "public_url", cfg.PublicURL.String(), "dev", cfg.Dev)
 		errc <- srv.ListenAndServe()
 	}()
 

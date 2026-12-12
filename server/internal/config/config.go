@@ -1,18 +1,44 @@
-// Package config loads holler's settings from the environment.
+// Package config loads holler's settings from the environment. holler
+// refuses to start if a key is missing or weak. Errors name the variable but
+// never include its value.
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
-// Config holds holler's settings. The keys and OIDC settings are added in
-// plan steps 3 and 4.
+const (
+	// SessionKeyMinBytes is the shortest HMAC key accepted for host secrets.
+	SessionKeyMinBytes = 32
+	// CookieKeyBytes is one login cookie key: 32 bytes to sign, 32 to encrypt.
+	CookieKeyBytes = 64
+)
+
+// Config holds holler's settings. OIDC settings are added in plan step 4.
 type Config struct {
 	// Addr is the address to listen on, such as ":8080".
 	Addr string
+
+	// PublicURL is holler's public origin, such as https://holler.example.com.
+	PublicURL *url.URL
+
+	// SessionKey is the HMAC key for host secrets.
+	SessionKey []byte
+	// CookieKeys are the login cookie keys, newest first. Older keys still
+	// verify cookies during rotation.
+	CookieKeys [][]byte
+	// TokenSigningKey signs Centrifugo connection tokens (ES256).
+	TokenSigningKey *ecdsa.PrivateKey
 
 	// Dev turns on dev mode: holler proxies WebSockets to Centrifugo and the
 	// front end to the Vite dev server, standing in for the edge proxy.
@@ -23,44 +49,167 @@ type Config struct {
 	DevWebURL *url.URL
 }
 
-// Load reads the config through getenv, usually os.Getenv.
-func Load(getenv func(string) string) (Config, error) {
-	cfg := Config{Addr: getenv("HOLLER_ADDR")}
-	if cfg.Addr == "" {
-		cfg.Addr = ":8080"
+// Addr returns the listen address alone, for commands such as healthcheck
+// that don't need the keys.
+func Addr(getenv func(string) string) string {
+	if a := getenv("HOLLER_ADDR"); a != "" {
+		return a
 	}
+	return ":8080"
+}
+
+// Load reads and checks the config through getenv, usually os.Getenv. It
+// reports every problem it finds, not just the first.
+func Load(getenv func(string) string) (Config, error) {
+	cfg := Config{Addr: Addr(getenv)}
+	var errs []error
+	check := func(err error) {
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	var err error
+	cfg.PublicURL, err = publicURL(getenv("HOLLER_PUBLIC_URL"))
+	check(err)
+	cfg.SessionKey, err = sessionKey(getenv("HOLLER_SESSION_KEY"))
+	check(err)
+	cfg.CookieKeys, err = cookieKeys(getenv("HOLLER_COOKIE_KEYS"))
+	check(err)
+	cfg.TokenSigningKey, err = signingKey(getenv("HOLLER_TOKEN_SIGNING_KEY"))
+	check(err)
 
 	if v := getenv("HOLLER_DEV"); v != "" {
-		dev, err := strconv.ParseBool(v)
+		cfg.Dev, err = strconv.ParseBool(v)
 		if err != nil {
-			return Config{}, fmt.Errorf("HOLLER_DEV: %w", err)
+			check(errors.New("HOLLER_DEV: want true or false"))
 		}
-		cfg.Dev = dev
 	}
-
 	if cfg.Dev {
-		var err error
-		if cfg.CentrifugoURL, err = requireURL(getenv, "CENTRIFUGO_URL"); err != nil {
-			return Config{}, err
-		}
-		if cfg.DevWebURL, err = requireURL(getenv, "HOLLER_DEV_WEB_URL"); err != nil {
-			return Config{}, err
-		}
+		cfg.CentrifugoURL, err = devURL("CENTRIFUGO_URL", getenv("CENTRIFUGO_URL"))
+		check(err)
+		cfg.DevWebURL, err = devURL("HOLLER_DEV_WEB_URL", getenv("HOLLER_DEV_WEB_URL"))
+		check(err)
 	}
 
+	if len(errs) > 0 {
+		return Config{}, errors.Join(errs...)
+	}
 	return cfg, nil
 }
 
-func requireURL(getenv func(string) string, name string) (*url.URL, error) {
-	v := getenv(name)
+// SecureOrigin reports whether the public URL is HTTPS. Only localhost may
+// use plain HTTP, for development.
+func (c Config) SecureOrigin() bool { return c.PublicURL.Scheme == "https" }
+
+func publicURL(v string) (*url.URL, error) {
+	const name = "HOLLER_PUBLIC_URL"
+	if v == "" {
+		return nil, fmt.Errorf("%s is required", name)
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" || u.User != nil {
+		return nil, fmt.Errorf("%s: want an origin such as https://holler.example.com", name)
+	}
+	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("%s: want an origin only, with no path, query or fragment", name)
+	}
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && IsLoopbackHost(u.Hostname()):
+	default:
+		return nil, fmt.Errorf("%s: must use https (plain http is only allowed for localhost)", name)
+	}
+	u.Path = ""
+	return u, nil
+}
+
+// IsLoopbackHost reports whether host is localhost or a loopback address.
+func IsLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func decodeKey(v string) ([]byte, error) {
+	return base64.RawURLEncoding.Strict().DecodeString(strings.TrimSpace(v))
+}
+
+func sessionKey(v string) ([]byte, error) {
+	const name = "HOLLER_SESSION_KEY"
+	if v == "" {
+		return nil, fmt.Errorf("%s is required (run `just keys`)", name)
+	}
+	key, err := decodeKey(v)
+	if err != nil {
+		return nil, fmt.Errorf("%s: want unpadded base64url", name)
+	}
+	if len(key) < SessionKeyMinBytes {
+		return nil, fmt.Errorf("%s: too short, want at least %d bytes", name, SessionKeyMinBytes)
+	}
+	return key, nil
+}
+
+func cookieKeys(v string) ([][]byte, error) {
+	const name = "HOLLER_COOKIE_KEYS"
+	if strings.TrimSpace(v) == "" {
+		return nil, fmt.Errorf("%s is required (run `just keys`)", name)
+	}
+	var keys [][]byte
+	for i, part := range strings.Split(v, ",") {
+		key, err := decodeKey(part)
+		if err != nil {
+			return nil, fmt.Errorf("%s: key %d: want unpadded base64url", name, i+1)
+		}
+		if len(key) != CookieKeyBytes {
+			return nil, fmt.Errorf("%s: key %d: want exactly %d bytes", name, i+1, CookieKeyBytes)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+func signingKey(v string) (*ecdsa.PrivateKey, error) {
+	const name = "HOLLER_TOKEN_SIGNING_KEY"
+	if v == "" {
+		return nil, fmt.Errorf("%s is required (run `just keys`)", name)
+	}
+	// Some ways of setting the environment keep \n as two characters.
+	if !strings.Contains(v, "\n") {
+		v = strings.ReplaceAll(v, `\n`, "\n")
+	}
+	block, _ := pem.Decode([]byte(v))
+	if block == nil {
+		return nil, fmt.Errorf("%s: want a PEM private key", name)
+	}
+	var key any
+	var err error
+	switch block.Type {
+	case "PRIVATE KEY":
+		key, err = x509.ParsePKCS8PrivateKey(block.Bytes)
+	case "EC PRIVATE KEY":
+		key, err = x509.ParseECPrivateKey(block.Bytes)
+	default:
+		return nil, fmt.Errorf("%s: want a private key, got a PEM %q block", name, block.Type)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: can't parse the private key", name)
+	}
+	ec, ok := key.(*ecdsa.PrivateKey)
+	if !ok || ec.Curve != elliptic.P256() {
+		return nil, fmt.Errorf("%s: want an ECDSA P-256 key for ES256", name)
+	}
+	return ec, nil
+}
+
+func devURL(name, v string) (*url.URL, error) {
 	if v == "" {
 		return nil, fmt.Errorf("%s is required in dev mode", name)
 	}
 	u, err := url.Parse(v)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", name, err)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("%s: want an http or https URL with a host", name)
 	}
 	return u, nil

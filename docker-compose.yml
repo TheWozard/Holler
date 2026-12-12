@@ -35,6 +35,10 @@ services:
     build: .
     environment:
       HOLLER_ADDR: ":8080"
+      HOLLER_PUBLIC_URL: ${HOLLER_PUBLIC_URL:?run `just keys` to create .env}
+      HOLLER_SESSION_KEY: ${HOLLER_SESSION_KEY:?run `just keys` to create .env}
+      HOLLER_COOKIE_KEYS: ${HOLLER_COOKIE_KEYS:?run `just keys` to create .env}
+      HOLLER_TOKEN_SIGNING_KEY: ${HOLLER_TOKEN_SIGNING_KEY:?run `just keys` to create .env}
     healthcheck:
       test: ["CMD", "/holler", "healthcheck"]
       interval: 10s

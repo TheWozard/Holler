@@ -1,8 +1,12 @@
 package server
 
 import (
+	"bufio"
+	"bytes"
+	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,68 +19,308 @@ import (
 
 var discard = slog.New(slog.DiscardHandler)
 
-func newHandler(t *testing.T, cfg config.Config) http.Handler {
+var testApp = fstest.MapFS{
+	"index.html":       {Data: []byte("<title>Holler</title>")},
+	"assets/app-1.js":  {Data: []byte("console.log(1)")},
+	"assets/app-1.css": {Data: []byte("body{}")},
+	"favicon.svg":      {Data: []byte("<svg/>")},
+}
+
+func mustURL(t *testing.T, s string) *url.URL {
 	t.Helper()
-	app := fstest.MapFS{"index.html": {Data: []byte("<title>Holler</title>")}}
-	h, err := New(cfg, app, discard)
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func prodConfig(t *testing.T) config.Config {
+	return config.Config{PublicURL: mustURL(t, "https://holler.example.com")}
+}
+
+func newHandler(t *testing.T, cfg config.Config, logger *slog.Logger) http.Handler {
+	t.Helper()
+	h, err := New(cfg, testApp, logger)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	return h
 }
 
-func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
-	t.Helper()
+func do(h http.Handler, method, path string, body io.Reader) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	h.ServeHTTP(rec, httptest.NewRequest(method, path, body))
 	return rec
 }
 
 func TestHealthz(t *testing.T) {
-	rec := get(t, newHandler(t, config.Config{}), "/healthz")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-}
-
-func TestServesApp(t *testing.T) {
-	rec := get(t, newHandler(t, config.Config{}), "/")
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Holler") {
+	rec := do(newHandler(t, prodConfig(t), discard), "GET", "/healthz", nil)
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok\n" {
 		t.Fatalf("status = %d, body = %q", rec.Code, rec.Body.String())
 	}
 }
 
-func TestDevModeProxies(t *testing.T) {
-	backend := func(name string) *url.URL {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.WriteString(w, name+" "+r.URL.Path)
-		}))
-		t.Cleanup(srv.Close)
-		u, err := url.Parse(srv.URL)
-		if err != nil {
-			t.Fatal(err)
+func TestServesApp(t *testing.T) {
+	h := newHandler(t, prodConfig(t), discard)
+	tests := []struct {
+		path   string
+		status int
+		body   string
+		cache  string
+	}{
+		{"/", 200, "<title>Holler</title>", "no-cache"},
+		{"/j/q8Zr3vKfT0aW1nYbLx5uHg", 200, "<title>Holler</title>", "no-cache"},
+		{"/assets/app-1.js", 200, "console.log(1)", "public, max-age=31536000, immutable"},
+		{"/favicon.svg", 200, "<svg/>", ""},
+		// Not files: no directory listings, no index fallback.
+		{"/assets/", 404, "", ""},
+		{"/assets", 404, "", ""},
+		{"/missing", 404, "", ""},
+		{"/j/", 404, "", ""},
+		{"/j/a/b", 404, "", ""},
+		{"/index.html", 404, "", ""},
+		// The router redirects to the cleaned path, which is itself a 404.
+		{"/../index.html", 307, "", ""},
+	}
+	for _, tt := range tests {
+		rec := do(h, "GET", tt.path, nil)
+		if rec.Code != tt.status {
+			t.Errorf("GET %s: status %d, want %d", tt.path, rec.Code, tt.status)
+			continue
 		}
-		return u
+		if tt.body != "" && rec.Body.String() != tt.body {
+			t.Errorf("GET %s: body %q, want %q", tt.path, rec.Body.String(), tt.body)
+		}
+		if got := rec.Header().Get("Cache-Control"); tt.cache != "" && got != tt.cache {
+			t.Errorf("GET %s: Cache-Control %q, want %q", tt.path, got, tt.cache)
+		}
+	}
+	if loc := do(h, "GET", "/../index.html", nil).Header().Get("Location"); loc != "/index.html" {
+		t.Errorf("GET /../index.html redirects to %q", loc)
+	}
+	if rec := do(h, "POST", "/", nil); rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /: status %d, want 405", rec.Code)
+	}
+}
+
+var requiredHeaders = map[string]string{
+	"Strict-Transport-Security": "max-age=63072000; includeSubDomains",
+	"X-Content-Type-Options":    "nosniff",
+	"Referrer-Policy":           "no-referrer",
+	"X-Frame-Options":           "DENY",
+}
+
+func checkSecurityHeaders(t *testing.T, label string, h http.Header, wantHSTS bool) {
+	t.Helper()
+	for name, want := range requiredHeaders {
+		if name == "Strict-Transport-Security" && !wantHSTS {
+			if got := h.Get(name); got != "" {
+				t.Errorf("%s: unexpected %s %q", label, name, got)
+			}
+			continue
+		}
+		if got := h.Get(name); got != want {
+			t.Errorf("%s: %s = %q, want %q", label, name, got, want)
+		}
+	}
+	csp := h.Get("Content-Security-Policy")
+	for _, directive := range []string{
+		"default-src 'self'", "script-src 'self'", "object-src 'none'",
+		"base-uri 'none'", "frame-ancestors 'none'",
+	} {
+		if !strings.Contains(csp, directive) {
+			t.Errorf("%s: CSP %q lacks %q", label, csp, directive)
+		}
+	}
+	if strings.Contains(csp, "unsafe-eval") || strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
+		t.Errorf("%s: CSP allows unsafe scripts: %q", label, csp)
+	}
+}
+
+// Every route, errors included, carries the security headers.
+func TestSecurityHeadersOnEveryRoute(t *testing.T) {
+	h := newHandler(t, prodConfig(t), discard)
+	requests := []struct{ method, path string }{
+		{"GET", "/healthz"},
+		{"GET", "/"},
+		{"GET", "/j/q8Zr3vKfT0aW1nYbLx5uHg"},
+		{"GET", "/assets/app-1.js"},
+		{"GET", "/missing"},
+		{"GET", "/assets/"},
+		{"POST", "/"},
+		{"DELETE", "/healthz"},
+	}
+	for _, r := range requests {
+		rec := do(h, r.method, r.path, nil)
+		checkSecurityHeaders(t, r.method+" "+r.path, rec.Header(), true)
 	}
 
-	h := newHandler(t, config.Config{
+	big := httptest.NewRequest("POST", "/healthz", strings.NewReader(strings.Repeat("x", MaxBodyBytes+1)))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, big)
+	checkSecurityHeaders(t, "oversized POST", rec.Header(), true)
+
+	csp := do(h, "GET", "/", nil).Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "connect-src 'self' wss://holler.example.com") {
+		t.Errorf("CSP connect-src doesn't name the WebSocket origin: %q", csp)
+	}
+	if strings.Contains(csp, "unsafe-inline") {
+		t.Errorf("production CSP allows inline styles: %q", csp)
+	}
+}
+
+func TestNoHSTSOnLocalhost(t *testing.T) {
+	for _, u := range []string{"https://localhost:8443", "http://localhost:8080", "https://127.0.0.1:8443"} {
+		h := newHandler(t, config.Config{PublicURL: mustURL(t, u)}, discard)
+		checkSecurityHeaders(t, u, do(h, "GET", "/", nil).Header(), false)
+	}
+}
+
+func TestOversizedBodiesRefused(t *testing.T) {
+	h := newHandler(t, prodConfig(t), discard)
+
+	// Refused from Content-Length alone, before any handler runs.
+	req := httptest.NewRequest("POST", "/", strings.NewReader(strings.Repeat("x", MaxBodyBytes+1)))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("declared oversize: status %d, want 413", rec.Code)
+	}
+
+	// With no Content-Length (chunked), reading stops at the limit.
+	var readErr error
+	reader := limitBody(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, readErr = io.ReadAll(r.Body)
+	}), MaxBodyBytes)
+	req = httptest.NewRequest("POST", "/", io.MultiReader(strings.NewReader(strings.Repeat("x", MaxBodyBytes+1))))
+	req.ContentLength = -1
+	reader.ServeHTTP(httptest.NewRecorder(), req)
+	var maxErr *http.MaxBytesError
+	if !errors.As(readErr, &maxErr) {
+		t.Errorf("chunked oversize: read error %v, want *http.MaxBytesError", readErr)
+	}
+
+	// A body at the limit is fine.
+	readErr = nil
+	req = httptest.NewRequest("POST", "/", strings.NewReader(strings.Repeat("x", MaxBodyBytes)))
+	reader.ServeHTTP(httptest.NewRecorder(), req)
+	if readErr != nil {
+		t.Errorf("body at the limit: %v", readErr)
+	}
+}
+
+// A full request's log line has no cookie, token, query or body values.
+func TestLogsHoldNoSecrets(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	h := newHandler(t, prodConfig(t), logger)
+
+	secrets := []string{"cookie-secret-1", "bearer-secret-2", "query-secret-3", "body-secret-4", "code-secret-5"}
+	req := httptest.NewRequest("POST", "/j/q8Zr3vKfT0aW1nYbLx5uHg?token=query-secret-3&code=code-secret-5",
+		strings.NewReader(`{"hostSecret":"body-secret-4"}`))
+	req.Header.Set("Cookie", "__Host-holler=cookie-secret-1")
+	req.Header.Set("Authorization", "Bearer bearer-secret-2")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	req = httptest.NewRequest("GET", "/?token=query-secret-3", nil)
+	req.Header.Set("Cookie", "__Host-holler=cookie-secret-1")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	out := buf.String()
+	if !strings.Contains(out, `"path":"/j/q8Zr3vKfT0aW1nYbLx5uHg"`) || !strings.Contains(out, `"status":405`) {
+		t.Fatalf("log line missing expected fields: %s", out)
+	}
+	for _, s := range secrets {
+		if strings.Contains(out, s) {
+			t.Errorf("log output contains %q: %s", s, out)
+		}
+	}
+}
+
+func backend(t *testing.T, name string) *url.URL {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, name+" "+r.URL.Path)
+	}))
+	t.Cleanup(srv.Close)
+	return mustURL(t, srv.URL)
+}
+
+func devConfig(t *testing.T, centrifugo, web *url.URL) config.Config {
+	return config.Config{
+		PublicURL:     mustURL(t, "http://localhost:8080"),
 		Dev:           true,
-		CentrifugoURL: backend("centrifugo"),
-		DevWebURL:     backend("vite"),
-	})
+		CentrifugoURL: centrifugo,
+		DevWebURL:     web,
+	}
+}
+
+func TestDevModeProxies(t *testing.T) {
+	h := newHandler(t, devConfig(t, backend(t, "centrifugo"), backend(t, "vite")), discard)
 
 	for path, want := range map[string]string{
 		"/connection/websocket": "centrifugo /connection/websocket",
 		"/":                     "vite /",
 		"/j/abc":                "vite /j/abc",
+		"/@vite/client":         "vite /@vite/client",
 	} {
-		if got := get(t, h, path).Body.String(); got != want {
-			t.Errorf("GET %s = %q, want %q", path, got, want)
+		rec := do(h, "GET", path, nil)
+		if rec.Body.String() != want {
+			t.Errorf("GET %s = %q, want %q", path, rec.Body.String(), want)
 		}
+		checkSecurityHeaders(t, "dev GET "+path, rec.Header(), false)
 	}
 
-	// holler still answers its own routes in dev mode.
-	if rec := get(t, h, "/healthz"); rec.Body.String() != "ok\n" {
+	if rec := do(h, "GET", "/healthz", nil); rec.Body.String() != "ok\n" {
 		t.Errorf("GET /healthz = %q", rec.Body.String())
+	}
+	csp := do(h, "GET", "/", nil).Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "style-src 'self' 'unsafe-inline'") || !strings.Contains(csp, "ws://localhost:8080") {
+		t.Errorf("dev CSP = %q", csp)
+	}
+}
+
+// WebSocket upgrades pass through the dev proxy and the logging wrapper.
+func TestDevProxyUpgrades(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "echo" {
+			http.Error(w, "want upgrade", http.StatusBadRequest)
+			return
+		}
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+		_ = brw.Flush()
+		line, _ := brw.ReadString('\n')
+		_, _ = brw.WriteString("echo: " + line)
+		_ = brw.Flush()
+	}))
+	t.Cleanup(upstream.Close)
+
+	srv := httptest.NewServer(newHandler(t, devConfig(t, mustURL(t, upstream.URL), backend(t, "vite")), discard))
+	t.Cleanup(srv.Close)
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, _ = io.WriteString(conn, "GET /connection/websocket HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status %d, want 101", resp.StatusCode)
+	}
+	_, _ = io.WriteString(conn, "hello\n")
+	if line, _ := br.ReadString('\n'); line != "echo: hello\n" {
+		t.Errorf("got %q after upgrade", line)
 	}
 }

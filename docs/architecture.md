@@ -86,7 +86,8 @@ touches the key.
 
 A small Go service, compiled to one binary with the built PWA inside it.
 
-- **Serves the PWA**, with `index.html` for any route the app handles (`/j/*`).
+- **Serves the PWA**, with `index.html` for `/` and `/j/<id>`. Other paths must name a
+  file: directories are never listed, and anything else is a 404.
 - **Host sign-in** under `/auth/*` (section 4 below).
 - **`POST /api/sessions`** and **`POST /api/sessions/{id}/token`**: require a signed-in
   host; see data-model section 6. No database: the host secret is an HMAC of the
@@ -98,7 +99,15 @@ A small Go service, compiled to one binary with the built PWA inside it.
 It never reads or stores transcript messages, and it couldn't: it never has the key.
 Every response carries security headers: CSP, HSTS, `X-Content-Type-Options: nosniff`,
 `frame-ancestors 'none'`, and `Referrer-Policy: no-referrer`. The last is a backstop
-so the link, with its key, is never sent to another site.
+so the link, with its key, is never sent to another site. The CSP allows scripts and
+styles from holler's own origin only (dev mode also allows inline styles, which Vite
+uses). HSTS is left off when the public URL is `localhost`, because HSTS applies to a
+whole host, so it would also force HTTPS on the dev server.
+
+holler refuses to start if a key is missing, too short or the wrong kind, and says
+which variable is wrong without printing its value. It reads request bodies up to
+64 KiB and refuses larger ones. Its request log has the method, path, status, size and
+time only: never headers, cookies, the query string or bodies.
 
 ### 3. Centrifugo
 
@@ -279,7 +288,10 @@ Holler/
    proxies `/connection/websocket` to Centrifugo and the front end to Vite.
 5. **The Vite dev server**, with hot reload.
 
-You open the Go server's address, so dev uses the same single origin as production.
+You open the Go server's address, `http://localhost:8080`, so dev uses the same
+single origin as production. `HOLLER_PUBLIC_URL` in `.env` is the full stack's address
+(`https://localhost:8443` behind Caddy, from `just up`); `just dev` overrides it, and
+`compose.dev.yml` points Centrifugo at the dev address instead.
 The containers in dev publish ports on `localhost` only, through `compose.dev.yml`.
 `docker-compose.yml` on its own publishes nothing but Caddy's port, so it can be
 scaled.
@@ -351,8 +363,8 @@ Configuration is through environment variables:
 |-----------------------|-------------|-------------------------------------------------|
 | `HOLLER_PUBLIC_URL`   | holler, Centrifugo | Holler's public address: builds the OIDC callback URL, is the token issuer, and is the only origin Centrifugo accepts |
 | `HOLLER_ADDR`         | holler      | Listen address (default `:8080`)                |
-| `HOLLER_SESSION_KEY`  | holler      | HMAC key for host secrets                       |
-| `HOLLER_COOKIE_KEYS`  | holler      | Signing and encryption keys for the login cookie |
+| `HOLLER_SESSION_KEY`  | holler      | HMAC key for host secrets: at least 32 random bytes, base64url |
+| `HOLLER_COOKIE_KEYS`  | holler      | Login cookie keys: 64 random bytes each (32 to sign, 32 to encrypt), base64url, comma-separated, newest first |
 | `OIDC_ISSUER_URL`     | holler      | The provider's issuer URL (Pocket ID's public address) |
 | `OIDC_CLIENT_ID`      | holler      | Holler's client ID at the provider              |
 | `OIDC_CLIENT_SECRET`  | holler      | Holler's client secret at the provider          |

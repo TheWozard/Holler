@@ -1,11 +1,18 @@
 # Development override: publishes Centrifugo and Pocket ID on localhost only,
 # so `go run` (holler in dev mode) and your browser can reach them.
 # Don't use it with --scale: fixed host ports allow one copy each.
+#
+# In dev, holler runs outside Docker at HOLLER_DEV_PUBLIC_URL (set by
+# `just dev`), so Centrifugo accepts that origin and token issuer instead of
+# the full stack's HOLLER_PUBLIC_URL.
 
 services:
   centrifugo:
     ports:
       - "127.0.0.1:8000:8000"
+    environment:
+      CENTRIFUGO_CLIENT_TOKEN_ISSUER: ${HOLLER_DEV_PUBLIC_URL:-http://localhost:8080}
+      CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: ${HOLLER_DEV_PUBLIC_URL:-http://localhost:8080}
 
   pocket-id:
     ports:

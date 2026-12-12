@@ -2,6 +2,8 @@ set dotenv-load
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 dev_compose := "docker compose -f docker-compose.yml -f compose.dev.yml"
+# Where holler runs in dev mode. .env's HOLLER_PUBLIC_URL is for the full stack.
+dev_url := "http://localhost:8080"
 
 # List recipes
 default:
@@ -11,12 +13,13 @@ default:
 keys:
     scripts/keys.sh .env
 
-# Run Redis, Centrifugo, Pocket ID, holler (dev mode) and Vite; open $HOLLER_PUBLIC_URL
+# Run Redis, Centrifugo, Pocket ID, holler (dev mode) and Vite; open http://localhost:8080
 dev: _require-env
-    {{dev_compose}} up -d --wait redis centrifugo pocket-id
+    HOLLER_DEV_PUBLIC_URL={{dev_url}} {{dev_compose}} up -d --wait redis centrifugo pocket-id
+    @echo "Holler dev is starting: open {{dev_url}}"
     trap 'kill 0' EXIT; \
       (cd web && npm run dev) & \
-      (cd server && HOLLER_DEV=true go run .) & \
+      (cd server && HOLLER_DEV=true HOLLER_PUBLIC_URL={{dev_url}} HOLLER_ADDR=127.0.0.1:8080 go run .) & \
       wait
 
 # Stop the development containers
