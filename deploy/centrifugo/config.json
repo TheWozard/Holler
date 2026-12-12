@@ -1,6 +1,7 @@
 {
   "http_server": {
-    "port": 8000
+    "port": 8000,
+    "internal_port": 9000
   },
   "health": {
     "enabled": true
@@ -8,12 +9,42 @@
   "engine": {
     "type": "redis",
     "redis": {
-      "address": ["redis://redis:6379"]
+      "address": [
+        "redis://redis:6379"
+      ]
     }
   },
   "client": {
-    "token": {
-      "audience": "centrifugo"
-    }
-  }
+    "allow_anonymous_connect_without_token": true,
+    "channel_limit": 2
+  },
+  "websocket": {
+    "message_size_limit": 16384
+  },
+  "channel": {
+    "namespaces": [
+      {
+        "name": "meta",
+        "history_size": 1,
+        "history_ttl": "2h",
+        "history_meta_ttl": "6h",
+        "force_recovery": true,
+        "force_recovery_mode": "cache",
+        "allow_subscribe_for_client": true,
+        "allow_subscribe_for_anonymous": true
+      },
+      {
+        "name": "seg",
+        "history_size": 1,
+        "history_ttl": "2h",
+        "history_meta_ttl": "6h",
+        "force_recovery": true,
+        "force_recovery_mode": "cache",
+        "allow_subscribe_for_client": true,
+        "allow_subscribe_for_anonymous": true,
+        "presence": true
+      }
+    ]
+  },
+  "http_api": {}
 }

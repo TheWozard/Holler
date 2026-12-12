@@ -30,7 +30,7 @@ place; work follows the steps in `docs/plan.md`.
 
 ```
 web/        Svelte 5 + TypeScript PWA (host and viewer views)
-server/     Go service "holler" (serves the app, sign-in, session API, tokens)
+server/     Go service "holler" (serves the app, sign-in, session API, publishes for hosts)
 deploy/     Caddy and Centrifugo config
 scripts/    dev key generation, image pin check
 tools/      load-test tool (planned)
@@ -47,6 +47,7 @@ docs/       design docs
 | Go tests | `just test-go` (`cd server && go test -race ./...`) |
 | Web unit tests | `just test-web` (`cd web && npm test`) |
 | Type checks | `just check` (`cd web && npm run check`) |
+| Centrifugo and Redis integration tests (Docker) | `just test-centrifugo` (stop with `just test-centrifugo-down`) |
 | gofmt and go vet | `just lint` |
 | Image pins | `just check-images` |
 | Whole system in Docker, waits for healthy | `just up` (add `--scale holler=2 --scale centrifugo=2`) |
@@ -129,7 +130,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/):
 - The body says why, not just what. Wrap it at 72 characters.
 - One logical change per commit. Tests go in the same commit as the code they cover.
 - Mark breaking changes with `!` after the type or scope, and a `BREAKING CHANGE:`
-  footer. A change to the message protocol (`v`) or the token claims counts.
+  footer. A change to the message protocol (`v`) or to the session API counts.
 - Every commit builds and passes tests.
 - No attribution trailers such as `Co-Authored-By` for agents or tools.
 
@@ -149,7 +150,7 @@ so a message copied from another session fails to decrypt.
 fix(centrifugo)!: refuse presence requests from viewers
 
 BREAKING CHANGE: anonymous clients can no longer call presence on seg:
-channels. The host uses presence stats through its token.
+channels. The host gets the viewer count from holler instead.
 ```
 
 ## Pull requests

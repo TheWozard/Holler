@@ -34,7 +34,7 @@ The two tiers behave differently:
 
 | Tier | Load comes from | Shape | Fits |
 |---|---|---|---|
-| holler (sign-in, sessions, tokens) | Hosts only: a few requests per session, plus a token renewal per hour | Short requests, often idle | Serverless |
+| holler (sign-in, sessions, publishing for hosts) | Live hosts only: one short request per message (up to about 4 a second while someone talks) and a viewer count every 5 s | Short requests, often idle | Serverless |
 | Centrifugo + Redis (connections) | Every viewer, for the whole session | Long-lived WebSockets, bursty | A pool of servers that grows and shrinks |
 
 ---
@@ -49,7 +49,10 @@ The two tiers behave differently:
 
 **Why:** holler's load is small and spiky, and grows with hosts, not viewers. Paying per
 request costs almost nothing when idle. Go starts quickly (roughly 100–300 ms cold),
-which is fine for host requests.
+which is fine for host requests. A one-hour talk is roughly 15,000 publish requests,
+which is still cheap per request; if it ever isn't, Centrifugo PRO lets the host
+publish to Centrifugo directly (see [considerations.md](considerations.md), "Host
+publishing").
 
 **What it needs:**
 - The app's static files move to a CDN (see below), so the serverless function only

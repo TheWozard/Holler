@@ -367,7 +367,7 @@ func TestCrossSiteRequestsRefused(t *testing.T) {
 
 func TestSessionRoutesNeedSignIn(t *testing.T) {
 	h := newHandler(t, prodConfig(t), discard)
-	for _, path := range []string{"/api/sessions", "/api/sessions/q8Zr3vKfT0aW1nYbLx5uHg/token"} {
+	for _, path := range []string{"/api/sessions", "/api/sessions/q8Zr3vKfT0aW1nYbLx5uHg/messages", "/api/sessions/q8Zr3vKfT0aW1nYbLx5uHg/viewers"} {
 		req := httptest.NewRequest("POST", path, strings.NewReader(`{"hostSecret":"x"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Origin", origin)

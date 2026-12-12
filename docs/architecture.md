@@ -12,22 +12,22 @@ message formats are in [data-model.md](data-model.md).
         ┌────────────────────────┐              ┌──────────────────────┐
         │ Holler PWA — host view │              │ Holler PWA — viewer  │
         │  LoremProvider (stub)  │              │  view (/j/<id>)      │
-        └──────┬──────────┬──────┘              └──────────┬───────────┘
-   HTTP: create│          │ WebSocket: publish             │ WebSocket: subscribe
-   session,    │          │                                │
-   tokens      ▼          ▼                                ▼
+        └───────────┬────────────┘              └──────────┬───────────┘
+   HTTPS: create session,                                  │ WebSocket: subscribe
+   publish, viewer count                                   │
+                    ▼                                      ▼
         ┌──────────────────────────────────────────────────────────────┐
         │ edge proxy (Caddy): HTTPS, one origin, load balancing        │
         └───────┬──────────────────────────────────────┬───────────────┘
    /, /auth,    │                                      │ /connection/websocket
    /api         ▼                                      ▼
-        ┌──────────────────────┐               ┌──────────────────────┐
-        │ holler (Go) × N      │               │ Centrifugo × N       │
-        │ • serves the PWA     │               │ pub/sub; keeps the   │
-        │ • /auth: sign-in     │               │ last message per     │
-        │ • /api: sessions,    │               │ channel; counts      │
-        │   host tokens        │               │ connections          │
-        └───────┬──────────────┘               └──────────┬───────────┘
+        ┌──────────────────────┐  server API   ┌──────────────────────┐
+        │ holler (Go) × N      │  (internal    │ Centrifugo × N       │
+        │ • serves the PWA     │   port, key)  │ pub/sub; keeps the   │
+        │ • /auth: sign-in     ├──────────────▶│ last message per     │
+        │ • /api: sessions,    │  publish,     │ channel; counts      │
+        │   publish for host   │  presence     │ connections          │
+        └───────┬──────────────┘  stats        └──────────┬───────────┘
                 │ OIDC                                    │
         ┌───────▼──────┐                           ┌──────▼──────┐
         │  Pocket ID   │ login provider            │    Redis    │ shared by all
@@ -35,7 +35,9 @@ message formats are in [data-model.md](data-model.md).
 ```
 
 The app is served from **one origin**: the edge proxy sends WebSocket traffic to
-Centrifugo and everything else to holler. So there's no CORS setup and one URL in the
+Centrifugo and everything else to holler. The host never connects to Centrifugo: it
+sends each encrypted message to holler, which checks it's the session's host and
+publishes it through Centrifugo's server API (data-model section 6 says why). So there's no CORS setup and one URL in the
 QR code. The login provider is the exception: it has its own hostname, and only hosts
 ever visit it.
 
@@ -89,14 +91,21 @@ A small Go service, compiled to one binary with the built PWA inside it.
 - **Serves the PWA**, with `index.html` for `/` and `/j/<id>`. Other paths must name a
   file: directories are never listed, and anything else is a 404.
 - **Host sign-in** under `/auth/*` (section 4 below).
-- **`POST /api/sessions`** and **`POST /api/sessions/{id}/token`**: require a signed-in
-  host; see data-model section 6. No database: the host secret is an HMAC of the
-  session ID and user ID. holler never receives the session's title or language.
+- **`POST /api/sessions`**, **`POST /api/sessions/{id}/messages`** and
+  **`POST /api/sessions/{id}/viewers`**: require a signed-in host; see data-model
+  section 6. No database: the host secret is an HMAC of the session ID and user ID.
+  holler passes the host's encrypted messages to Centrifugo's server API and asks it
+  for the viewer count. It never receives the session's title or language.
 - **In dev mode only, proxies `/connection/websocket`** to Centrifugo. In production
   the edge proxy routes it, and holler isn't on the path of any WebSocket.
+- **Calls Centrifugo's server API** at `HOLLER_CENTRIFUGO_API_URL` with
+  `HOLLER_CENTRIFUGO_API_KEY`, with a 5 s timeout and without following redirects, so
+  the key only ever goes to that address.
 - **`GET /healthz`** for deploy checks.
 
 It never reads or stores transcript messages, and it couldn't: it never has the key.
+It checks only a message's shape (version, IV and ciphertext sizes) and passes on
+exactly `{v, iv, ct}`.
 Every response carries security headers: CSP, HSTS, `X-Content-Type-Options: nosniff`,
 `frame-ancestors 'none'`, and `Referrer-Policy: no-referrer`. The last is a backstop
 so the link, with its key, is never sent to another site. The CSP allows scripts and
@@ -116,9 +125,14 @@ file kept in the repo (`deploy/centrifugo/config.json`). It is the only part tha
 handles transcript traffic, and it only sees encrypted messages. Its setup is in
 data-model section 6.
 
+It listens on two ports. **8000** serves only WebSockets and is the one the edge
+proxy routes to. **9000** is internal: the server API, which needs a key, and the
+health check. No client may publish, read presence or read history, and Centrifugo
+accepts no tokens: viewers connect anonymously, and only holler publishes.
+
 It uses its **Redis engine**: Redis carries messages between Centrifugo nodes and
-holds each channel's last message and the presence data. A message the host publishes
-on one node reaches viewers on every node. Redis only holds short-lived data (2 hours
+holds each channel's last message and the presence data. A message holler publishes
+through one node reaches viewers on every node. Redis only holds short-lived data (2 hours
 at most), so it needs no backups.
 
 ### 4. Host sign-in (OIDC)
@@ -184,16 +198,19 @@ changes.
 - **holler keeps no state.** The keys come from the environment and are shared by all
   instances. Logins live in cookies. Any instance can handle any request, so no sticky
   sessions are needed.
-- **Centrifugo shares state through Redis.** Any node can serve any viewer or host, and
-  a new viewer gets the latest messages from Redis whichever node they reach.
+- **Centrifugo shares state through Redis.** Any node can serve any viewer, and any
+  node's server API can publish for holler. A new viewer gets the latest messages from
+  Redis whichever node they reach.
 - **WebSockets skip holler.** holler only handles hosts' requests: creating a session,
-  plus a token renewal every hour. Its load doesn't grow with viewers.
-- **The viewer count uses totals, not a list.** The host asks Centrifugo for presence
+  then one short request per message (at most about 4 a second while someone talks,
+  after merging) and a viewer count every 5 s. Its load grows with live hosts, not
+  viewers.
+- **The viewer count uses totals, not a list.** holler asks Centrifugo for presence
   stats (the number of connections) instead of the full presence list, so the cost
   doesn't grow with the audience.
-- **Deploys don't end sessions.** When a Centrifugo node stops, its clients reconnect
-  to another one on their own and get the latest messages again. Host token renewal
-  works on any holler instance.
+- **Deploys don't end sessions.** When a Centrifugo node stops, its viewers reconnect
+  to another one on their own and get the latest messages again. Any holler instance
+  can publish for any host, so the host's next request just goes to another one.
 
 What grows with use, and how to add capacity:
 
@@ -201,7 +218,7 @@ What grows with use, and how to add capacity:
 |-------------|-------------------------------------|-----------------------------------------|
 | Centrifugo  | Connections and messages sent out   | More nodes                              |
 | Redis       | Messages published, times the number of Centrifugo nodes | A bigger instance, then Centrifugo's Redis sharding |
-| holler      | Hosts only                          | More instances                          |
+| holler      | Live hosts and their messages       | More instances                          |
 | Pocket ID   | Sign-ins only                       | A managed login provider, when needed   |
 
 Anything added later that keeps state, such as licenses or rate-limit counters, goes
@@ -222,15 +239,14 @@ for Centrifugo, are in [infrastructure.md](infrastructure.md).
 | Styling             | Tailwind CSS + daisyUI                   | Same as link-server; quick, consistent UI |
 | Icons               | lucide-svelte                            | Same as link-server |
 | PWA                 | vite-plugin-pwa                          | Manifest and service worker, so the app can be installed |
-| Real-time client    | `centrifuge` (official JS client)        | Reconnect and token refresh built in |
+| Real-time client    | `centrifuge` (official JS client)        | Viewers only; reconnect and recovery built in |
 | QR codes            | `qrcode` (npm)                           | Draws the join link to a canvas or SVG, offline |
 | Encryption          | Web Crypto API (built into browsers)     | AES-256-GCM with no extra library |
 | Server language     | Go                                       | One static binary; same as our other projects |
 | HTTP router         | chi                                      | Same as link-server; works with the standard `net/http` |
-| JWT                 | `github.com/golang-jwt/jwt/v5`           | Signs Centrifugo connection tokens (ES256) |
 | OIDC client         | `github.com/coreos/go-oidc/v3` + `golang.org/x/oauth2` | Standard OIDC login; works with any provider |
 | Login cookie        | `github.com/gorilla/securecookie`        | Signs and encrypts the login cookie |
-| Real-time server    | Centrifugo `v6.10.5`                     | Self-hosted pub/sub; see data-model.md |
+| Real-time server    | Centrifugo `v6.10.5` (open source)       | Self-hosted pub/sub; see data-model.md |
 | Centrifugo engine   | Redis `8.12.2-alpine`                    | Lets Centrifugo run as several nodes |
 | Edge proxy          | Caddy `2.11.9-alpine`                    | Automatic HTTPS, path routing, load balancing |
 | Login provider      | Pocket ID `v3.0.0`                       | Small self-hosted OIDC provider; passkey sign-in |
@@ -340,7 +356,8 @@ same in either setup.
 | Segment store, merging updates, LoremProvider | Vitest                 |
 | Encryption: messages round-trip; wrong key, tampered message or other session ID fail | Vitest |
 | Svelte and TypeScript types            | `svelte-check`, `tsc`         |
-| Go handlers, token signing, host secret checks | `go test` + testify   |
+| Go handlers, host secret checks, what holler passes to Centrifugo | `go test` |
+| Centrifugo's config: who may connect, subscribe, publish and read presence, recovery, two nodes, nothing readable in Redis | `go test -tags integration` against two Centrifugo nodes and Redis in Docker (`just test-centrifugo`) |
 | Login flow and the auth check on `/api` | `go test` against a fake OIDC provider (`httptest`) |
 | End to end: host publishes, viewer sees text, and no plain text reaches Centrifugo | Playwright, against `docker compose up` |
 | Several servers: the same tests with two holler and two Centrifugo instances, host and viewer on different nodes, and a node restarted mid-session | Playwright, against `docker compose up --scale` |
@@ -373,15 +390,15 @@ Configuration is through environment variables:
 
 | Variable              | Used by     | Purpose                                         |
 |-----------------------|-------------|-------------------------------------------------|
-| `HOLLER_PUBLIC_URL`   | holler, Centrifugo | Holler's public origin, such as `https://holler.example.com`: builds the OIDC callback URL, is the token issuer, and is the only origin Centrifugo accepts. Origin form only: no path or trailing `/`, and no default port, because Centrifugo compares it as a string |
+| `HOLLER_PUBLIC_URL`   | holler, Centrifugo | Holler's public origin, such as `https://holler.example.com`: builds the OIDC callback URL and is the only origin Centrifugo accepts. Origin form only: no path or trailing `/`, and no default port, because Centrifugo compares it as a string |
 | `HOLLER_ADDR`         | holler      | Listen address (default `:8080`)                |
 | `HOLLER_SESSION_KEY`  | holler      | HMAC key for host secrets: at least 32 random bytes, base64url |
 | `HOLLER_COOKIE_KEYS`  | holler      | Login cookie keys: 64 random bytes each (32 to sign, 32 to encrypt), base64url, comma-separated, newest first |
 | `OIDC_ISSUER_URL`     | holler      | The provider's issuer URL (Pocket ID's public address) |
 | `OIDC_CLIENT_ID`      | holler      | Holler's client ID at the provider              |
 | `OIDC_CLIENT_SECRET`  | holler      | Holler's client secret at the provider          |
-| `HOLLER_TOKEN_SIGNING_KEY` | holler | ES256 private key (PEM) for signing Centrifugo connection tokens |
-| `HOLLER_TOKEN_PUBLIC_KEY` | Centrifugo | The matching ES256 public key (PEM)          |
+| `HOLLER_CENTRIFUGO_API_KEY` | holler, Centrifugo | Key for Centrifugo's server API: at least 32 characters (`just keys` makes 32 random bytes, base64url) |
+| `HOLLER_CENTRIFUGO_API_URL` | holler | Centrifugo's server API, on its internal port: `http://centrifugo:9000` in `docker-compose.yml`, `http://127.0.0.1:9000` in dev |
 | `POCKET_ID_URL`       | Pocket ID   | Pocket ID's public address                      |
 | `POCKET_ID_ENCRYPTION_KEY` | Pocket ID | Encrypts Pocket ID's stored data            |
 | `HOLLER_SITE_ADDRESS` | Caddy       | The public hostname Caddy serves and gets a certificate for |
@@ -390,13 +407,10 @@ Configuration is through environment variables:
 | `CENTRIFUGO_URL`      | holler      | Dev mode only: where to proxy WebSockets        |
 | `HOLLER_DEV_WEB_URL`  | holler      | Dev mode only: the Vite dev server, where to proxy the front end |
 
-PEM values are kept on one line in `.env`, with `\n` for each line break.
-
-Centrifugo's config (`deploy/centrifugo/config.json`) holds the token audience it
-accepts and its Redis address. The **public** key, the token issuer and the allowed
-origin come from the environment (`docker-compose.yml` maps them to Centrifugo's
-`CENTRIFUGO_*` variables), because each deployment generates its own keys.
-Centrifugo never has a key that can create tokens.
+Centrifugo's config (`deploy/centrifugo/config.json`) holds its ports, its Redis
+address and the channel rules. The API key and the allowed origin come from the
+environment (`docker-compose.yml` maps them to Centrifugo's `CENTRIFUGO_*`
+variables), because each deployment has its own.
 
 Keys come from the environment or a `.env` file that is not committed. `.env.example`
 lists every variable with placeholder values.
@@ -410,9 +424,9 @@ To move from Centrifugo to a managed service (Supabase, Ably, …):
 1. Write a new adapter pair in `web/src/lib/transport/<name>/`. Messages stay
    encrypted, so the new service never sees transcript text either.
 2. Check it against the six requirements in data-model section 5.
-3. If the new service handles publish permissions itself (Supabase does), Centrifugo
-   token signing can go, along with Centrifugo, Redis and the WebSocket route in
-   Caddy. The Go server still serves the app, handles host sign-in and creates
+3. If the new service handles publish permissions itself (Supabase and Ably do), the
+   host can publish to it directly: holler's publish and viewer-count endpoints can
+   go, along with Centrifugo, Redis and the WebSocket route in Caddy. The Go server still serves the app, handles host sign-in and creates
    sessions.
 
 Nothing in the web app outside `transport/` changes.

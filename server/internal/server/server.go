@@ -10,6 +10,7 @@ import (
 	"net/url"
 
 	"github.com/TheWozard/holler/server/internal/auth"
+	"github.com/TheWozard/holler/server/internal/centrifugo"
 	"github.com/TheWozard/holler/server/internal/config"
 	"github.com/TheWozard/holler/server/internal/session"
 )
@@ -41,7 +42,7 @@ func New(cfg config.Config, app fs.FS, logger *slog.Logger) (http.Handler, error
 	sessions := &session.API{
 		User:       signIn.User,
 		SessionKey: cfg.SessionKey,
-		Signer:     session.Signer{Key: cfg.TokenSigningKey, Issuer: cfg.Origin()},
+		Relay:      centrifugo.New(cfg.CentrifugoAPIURL, cfg.CentrifugoAPIKey),
 		Logger:     logger,
 	}
 

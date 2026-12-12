@@ -4,11 +4,7 @@
 package config
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -22,6 +18,8 @@ const (
 	SessionKeyMinBytes = 32
 	// CookieKeyBytes is one login cookie key: 32 bytes to sign, 32 to encrypt.
 	CookieKeyBytes = 64
+	// CentrifugoAPIKeyMinChars is the shortest Centrifugo API key accepted.
+	CentrifugoAPIKeyMinChars = 32
 )
 
 // Config holds holler's settings.
@@ -37,8 +35,13 @@ type Config struct {
 	// CookieKeys are the login cookie keys, newest first. Older keys still
 	// verify cookies during rotation.
 	CookieKeys [][]byte
-	// TokenSigningKey signs Centrifugo connection tokens (ES256).
-	TokenSigningKey *ecdsa.PrivateKey
+	// CentrifugoAPIURL is Centrifugo's server API, on its internal port,
+	// such as http://centrifugo:9000. holler publishes the host's messages
+	// through it.
+	CentrifugoAPIURL *url.URL
+	// CentrifugoAPIKey is the server API's key. Only holler and Centrifugo
+	// hold it.
+	CentrifugoAPIKey string
 
 	// OIDC is the login provider. Nil when none is configured, which turns
 	// host sign-in off: holler still starts, so the stack can run before the
@@ -90,7 +93,9 @@ func Load(getenv func(string) string) (Config, error) {
 	check(err)
 	cfg.CookieKeys, err = cookieKeys(getenv("HOLLER_COOKIE_KEYS"))
 	check(err)
-	cfg.TokenSigningKey, err = signingKey(getenv("HOLLER_TOKEN_SIGNING_KEY"))
+	cfg.CentrifugoAPIURL, err = centrifugoAPIURL(getenv("HOLLER_CENTRIFUGO_API_URL"))
+	check(err)
+	cfg.CentrifugoAPIKey, err = centrifugoAPIKey(getenv("HOLLER_CENTRIFUGO_API_KEY"))
 	check(err)
 	cfg.OIDC, err = oidcConfig(getenv)
 	check(err)
@@ -226,37 +231,29 @@ func cookieKeys(v string) ([][]byte, error) {
 	return keys, nil
 }
 
-func signingKey(v string) (*ecdsa.PrivateKey, error) {
-	const name = "HOLLER_TOKEN_SIGNING_KEY"
+func centrifugoAPIURL(v string) (*url.URL, error) {
+	const name = "HOLLER_CENTRIFUGO_API_URL"
 	if v == "" {
-		return nil, fmt.Errorf("%s is required (run `just keys`)", name)
+		return nil, fmt.Errorf("%s is required", name)
 	}
-	// Some ways of setting the environment keep \n as two characters.
-	if !strings.Contains(v, "\n") {
-		v = strings.ReplaceAll(v, `\n`, "\n")
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return nil, fmt.Errorf("%s: want an http or https origin, such as http://centrifugo:9000", name)
 	}
-	block, _ := pem.Decode([]byte(v))
-	if block == nil {
-		return nil, fmt.Errorf("%s: want a PEM private key", name)
+	u.Path = ""
+	return u, nil
+}
+
+func centrifugoAPIKey(v string) (string, error) {
+	const name = "HOLLER_CENTRIFUGO_API_KEY"
+	if v == "" {
+		return "", fmt.Errorf("%s is required (run `just keys`)", name)
 	}
-	var key any
-	var err error
-	switch block.Type {
-	case "PRIVATE KEY":
-		key, err = x509.ParsePKCS8PrivateKey(block.Bytes)
-	case "EC PRIVATE KEY":
-		key, err = x509.ParseECPrivateKey(block.Bytes)
-	default:
-		return nil, fmt.Errorf("%s: want a private key, got a PEM %q block", name, block.Type)
+	if len(v) < CentrifugoAPIKeyMinChars || strings.ContainsAny(v, " \t\r\n") {
+		return "", fmt.Errorf("%s: want at least %d characters and no spaces", name, CentrifugoAPIKeyMinChars)
 	}
-	if err != nil {
-		return nil, fmt.Errorf("%s: can't parse the private key", name)
-	}
-	ec, ok := key.(*ecdsa.PrivateKey)
-	if !ok || ec.Curve != elliptic.P256() {
-		return nil, fmt.Errorf("%s: want an ECDSA P-256 key for ES256", name)
-	}
-	return ec, nil
+	return v, nil
 }
 
 func devURL(name, v string) (*url.URL, error) {

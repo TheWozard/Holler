@@ -23,7 +23,7 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: go vet
-        run: go vet ./...
+        run: go vet ./... && go vet -tags integration ./integration/...
       - name: go test
         run: go test -race ./...
       - name: govulncheck
@@ -66,6 +66,26 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" -w /repo
           ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git --redact --verbose .
+
+  centrifugo:
+    runs-on: ubuntu-24.04
+    needs: [go]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.mod
+      - name: create .env
+        run: scripts/keys.sh .env
+      - name: integration tests against two Centrifugo nodes and Redis
+        run: scripts/test-centrifugo.sh -v
+      - name: logs
+        if: failure()
+        run: docker compose -p holler-test -f docker-compose.yml -f compose.test.yml logs --no-color
+      - name: stop
+        if: always()
+        run: scripts/test-centrifugo.sh --down
 
   compose:
     runs-on: ubuntu-24.04

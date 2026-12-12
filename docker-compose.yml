@@ -38,7 +38,8 @@ services:
       HOLLER_PUBLIC_URL: ${HOLLER_PUBLIC_URL:?run `just keys` to create .env}
       HOLLER_SESSION_KEY: ${HOLLER_SESSION_KEY:?run `just keys` to create .env}
       HOLLER_COOKIE_KEYS: ${HOLLER_COOKIE_KEYS:?run `just keys` to create .env}
-      HOLLER_TOKEN_SIGNING_KEY: ${HOLLER_TOKEN_SIGNING_KEY:?run `just keys` to create .env}
+      HOLLER_CENTRIFUGO_API_URL: http://centrifugo:9000
+      HOLLER_CENTRIFUGO_API_KEY: ${HOLLER_CENTRIFUGO_API_KEY:?run `just keys` to create .env}
       # Optional: host sign-in is off until all three are set.
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
@@ -55,16 +56,17 @@ services:
     image: centrifugo/centrifugo:v6.10.5
     command: ["centrifugo", "--config", "/centrifugo/config.json"]
     environment:
-      CENTRIFUGO_CLIENT_TOKEN_ECDSA_PUBLIC_KEY: ${HOLLER_TOKEN_PUBLIC_KEY:?run `just keys` to create .env}
-      CENTRIFUGO_CLIENT_TOKEN_ISSUER: ${HOLLER_PUBLIC_URL:?run `just keys` to create .env}
-      CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: ${HOLLER_PUBLIC_URL}
+      # Only holler calls the server API (internal port 9000, which the edge
+      # proxy never routes to), with this key.
+      CENTRIFUGO_HTTP_API_KEY: ${HOLLER_CENTRIFUGO_API_KEY:?run `just keys` to create .env}
+      CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: ${HOLLER_PUBLIC_URL:?run `just keys` to create .env}
     volumes:
       - ./deploy/centrifugo/config.json:/centrifugo/config.json:ro
     depends_on:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/health"]
       interval: 10s
       timeout: 3s
       retries: 3

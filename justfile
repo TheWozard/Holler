@@ -19,7 +19,8 @@ dev: _require-env
     @echo "Holler dev is starting: open {{dev_url}}"
     trap 'kill 0' EXIT; \
       (cd web && npm run dev) & \
-      (cd server && HOLLER_DEV=true HOLLER_PUBLIC_URL={{dev_url}} HOLLER_ADDR=127.0.0.1:8080 go run .) & \
+      (cd server && HOLLER_DEV=true HOLLER_PUBLIC_URL={{dev_url}} HOLLER_ADDR=127.0.0.1:8080 \
+        HOLLER_CENTRIFUGO_API_URL=http://127.0.0.1:9000 go run .) & \
       wait
 
 # Stop the development containers
@@ -41,10 +42,18 @@ test-web:
 check:
     cd web && npm run check
 
+# Centrifugo and Redis integration tests: two Centrifugo nodes and Redis in Docker
+test-centrifugo *args: _require-env
+    scripts/test-centrifugo.sh {{args}}
+
+# Stop the integration test containers
+test-centrifugo-down:
+    scripts/test-centrifugo.sh --down
+
 # Lint and format checks
 lint:
     test -z "$(cd server && gofmt -l .)" || { echo "gofmt needed:"; cd server && gofmt -l .; exit 1; }
-    cd server && go vet ./...
+    cd server && go vet ./... && go vet -tags integration ./integration/...
 
 # Tests for the repo's own scripts
 test-scripts:

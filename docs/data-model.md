@@ -241,7 +241,7 @@ before `publish` and after `onMessage`, so no adapter handles keys or plain text
 
 ```ts
 interface HostTransport {
-  /** Creates the session on the backend and connects as its only publisher. */
+  /** Creates the session on the backend, with this host as its only publisher. */
   createSession(opts: { title?: string; language: string }): Promise<Session>;
   publish(msg: WireMessage): Promise<void>;
   /** Called when the number of connected viewers changes. */
@@ -269,7 +269,8 @@ type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnect
 3. **A new subscriber gets the latest `session` and latest `segment` message** first,
    then live messages.
 4. **The host can learn the viewer count.**
-5. **Automatic reconnect** for both sides, reported as `ConnectionState`.
+5. **Automatic reconnect** for viewers, and retried publishes for the host, both
+   reported as `ConnectionState`.
 6. **Messages arrive in the order the host published them.**
 
 The backend never needs to read a message, so any backend that carries JSON works.
@@ -281,19 +282,28 @@ The backend never needs to read a message, so any backend that carries JSON work
 All self-hosted. holler and Centrifugo can run as several copies; Redis runs as one:
 
 ```
-  host ──HTTP + WebSocket──▶ ┌────────────┐ ── /, /auth, /api ──────▶ holler × N
-                             │ edge proxy │     Go: serves the app, creates sessions,
-  viewers ──WebSocket──────▶ │  (Caddy)   │     issues host tokens
-  (anonymous)                └────────────┘ ── /connection/websocket ▶ Centrifugo × N
-                                                  pub/sub
-                                                       │
-                                                     Redis: shared by all Centrifugo
-                                                     nodes (messages, history, presence)
+  host ──HTTPS──────────────▶ ┌────────────┐ ── /, /auth, /api ──────▶ holler × N
+                              │ edge proxy │     Go: serves the app, creates sessions,
+  viewers ──WebSocket───────▶ │  (Caddy)   │     publishes the host's messages
+  (anonymous)                 └────────────┘ ── /connection/websocket ▶ Centrifugo × N
+                                                                          ▲    │
+                                  holler ── server API (internal port) ───┘    │
+                                                                             Redis: shared by all
+                                                                             Centrifugo nodes
 ```
 
-The edge proxy routes `/connection/websocket` straight to Centrifugo, so everything is
-on one origin and holler isn't on the WebSocket path. See
-[architecture.md](architecture.md).
+The host never connects to Centrifugo. It sends each encrypted message to holler,
+which checks that it comes from the session's host and passes it to Centrifugo's
+server API. Viewers connect to Centrifugo directly: the edge proxy routes
+`/connection/websocket` straight to it, so everything is on one origin and holler
+isn't on any viewer's path. See [architecture.md](architecture.md).
+
+**Why the host goes through holler.** Open-source Centrifugo can't give one client the
+right to publish to one channel: its per-connection permissions (the `caps` token
+claim) are Centrifugo PRO only, and its namespace options would let every client
+publish or read presence. So no client gets those rights at all, and holler, which
+can already tell the host from anyone else, publishes for it. See
+[considerations.md](considerations.md).
 
 ### Channels
 
@@ -304,40 +314,54 @@ Each session uses two Centrifugo channels, in two namespaces:
 | `meta:<sessionId>` | `session` messages (encrypted) | history size 1, cache recovery, TTL 2 h |
 | `seg:<sessionId>`  | `segment` messages (encrypted) | history size 1, cache recovery, presence on, TTL 2 h |
 
-- **History size 1 with cache recovery** is how requirement 3 is met: when a viewer
-  subscribes, Centrifugo hands it the last message on each channel. History lives in
-  Redis, so every node has it.
-- **Presence** on `seg:` lets the host count connections. The host asks for presence
-  *stats* (just the number of connections), not the full list, so the check costs the
-  same with 10 viewers or 10,000. Viewer count = connections minus the host's. The host
-  checks every 5 s and publishes a `session` message when the count changes.
-- In both namespaces, anonymous clients may connect and subscribe, and no client may
-  publish without a token that says it can.
-- Viewers can't read presence or presence stats; only the host's token allows it.
-  Otherwise viewers could see the host's user ID.
+- **History size 1 with cache recovery** is how requirement 3 is met: a viewer
+  subscribing for the first time asks to recover from the start of the stream (offset
+  0, no epoch), and Centrifugo answers with the last message on the channel. A plain
+  first subscribe gets only the stream position, so the viewer's client must ask.
+  History lives in Redis, so every node has it.
+- **Presence** on `seg:` lets holler count connections for the host. It asks for
+  presence *stats* (just the number of connections), not the full list, so the check
+  costs the same with 10 viewers or 10,000. The host isn't connected, so every
+  connection is a viewer. The host asks every 5 s and publishes a `session` message
+  when the count changes.
+- Anonymous clients may connect and subscribe in both namespaces. No client may
+  publish, read presence or presence stats, or read history. Centrifugo has no token
+  key, so a client that sends a token is refused.
+- The server API listens only on Centrifugo's internal port (9000), which the edge
+  proxy never routes to, and needs a key that only holler and Centrifugo hold. The
+  public port (8000) serves only WebSockets.
 - Centrifugo only accepts connections from Holler's origin (`allowed_origins`), limits
-  each connection to 2 channels, and refuses messages over a size limit.
-- The full config is `deploy/centrifugo/config.json`; [plan.md](plan.md) step 6 lists
-  the tests that check each rule.
+  each connection to 2 channels, and refuses client messages over 16 KiB.
+- The full config is `deploy/centrifugo/config.json`. The tests in
+  `server/integration` (`just test-centrifugo`) check each rule against two real
+  Centrifugo nodes and Redis.
 
 ### holler server (Go)
 
 A small HTTP service. It holds no state: everything it needs is derived from a
 server-side key or carried in the host's signed login cookie.
 
-Both endpoints require a signed-in host (see architecture.md for the login flow).
-Without a valid login cookie they return `401`.
+Every endpoint requires a signed-in host (see architecture.md for the login flow).
+Without a valid login cookie they return `401`. Bodies are JSON
+(`Content-Type: application/json`).
 
 ```
 POST /api/sessions
   body:    none
-  returns: 201 { sessionId, hostSecret, token }
+  returns: 201 { sessionId, hostSecret }
 
-POST /api/sessions/{id}/token
-  body:    { hostSecret }     // Content-Type: application/json
-  returns: 200 { token }      // a fresh token when the old one is about to expire
+POST /api/sessions/{id}/messages
+  body:    { hostSecret, channel: "meta" | "seg", message: WireMessage }
+  returns: 204 once Centrifugo has the message
+           400 if the channel or the message's shape is wrong
            403 if the secret isn't this user's for this session (one answer for
                every mismatch, so it doesn't say which)
+           502 if Centrifugo can't be reached; the host retries
+
+POST /api/sessions/{id}/viewers
+  body:    { hostSecret }
+  returns: 200 { viewers }    // connections on seg:<id>
+           403, 502 as above
 ```
 
 - **holler never sees the title or language.** The host builds the `Session` (title,
@@ -349,24 +373,13 @@ POST /api/sessions/{id}/token
 - `hostSecret` = HMAC-SHA256(server key, input), where the input is the session ID
   and the user ID, each preceded by its length. Without the lengths, `"ab" + "cdef"`
   and `"abc" + "def"` would give the same input. The secret ties the session to the
-  signed-in user who created it, so renewing a token needs both that user's login
-  cookie and the secret. The service checks it without storing anything.
-- `token` is a Centrifugo connection token: a JWT signed with **ES256**, valid for 1
-  hour. holler signs it with its private key. Centrifugo has only the public key, so it
-  can check tokens but never create them.
-- Its claims: `sub` is the host's user ID, `iss` is holler's public URL, `aud` is
-  `centrifugo`, plus `iat` and `exp`. Centrifugo refuses a token with the wrong `iss`
-  or `aud`.
-- Its rights are in Centrifugo's `caps` claim, and nothing else in the token grants
-  any (no `channels`, `subs` or `info` claims):
-  ```json
-  "caps": [
-    { "channels": ["meta:<id>", "seg:<id>"], "allow": ["pub"] },
-    { "channels": ["seg:<id>"], "allow": ["prs"] }
-  ]
-  ```
-  That's publishing to the session's two channels, and presence and presence stats on
-  `seg:<id>`. The Centrifugo client asks for a new token before it expires.
+  signed-in user who created it, so publishing needs both that user's login cookie and
+  the secret. holler checks it without storing anything, so any holler copy can.
+- holler checks a message's shape without reading it: `v` is a positive integer, `iv`
+  is 12 bytes and `ct` at least 16 bytes (the GCM tag), both unpadded base64url, and
+  `ct` is at most 16 KiB of text. It passes on exactly `{v, iv, ct}`, so nothing else
+  reaches viewers. A newer `v` passes; viewers decide what they can read.
+- The secret travels in the body, never the URL, so it can't end up in access logs.
 - The host keeps `hostSecret` in memory only. Viewers never call the API.
 - holler never receives the encryption key.
 
@@ -380,6 +393,7 @@ POST /api/sessions/{id}/token
 | Segments   | ✔ (memory)      | ✔ from join on (memory) | —          | last `segment` message, 2 h (encrypted) |
 | Encryption key | ✔ (memory)  | ✔ from the link (memory) | —         | —                                 |
 | Host secret| ✔ (memory)      | —                       | derived, not stored | —                         |
+| Messages in transit | sends (encrypted) | receives (encrypted) | passes on, not stored or read | last one per channel |
 | Host login | signed cookie (browser) | —               | checks cookie, not stored | —                   |
 | Audio      | provider only (stub ignores it) | —       | —          | —                                 |
 
@@ -401,8 +415,9 @@ Nothing is saved to disk in v1. If the host reloads the page, the session ends
    first. No WebRTC, STUN or TURN.
 5. **End-to-end encrypted.** AES-256-GCM with a per-session key in the link's `#`
    part. The relay and holler can't read transcripts.
-6. **Backend behind `HostTransport` / `ViewerTransport`.** The demo uses self-hosted
-   Centrifugo plus a small Go service for host tokens.
+6. **Backend behind `HostTransport` / `ViewerTransport`.** The demo uses self-hosted,
+   open-source Centrifugo. The host publishes through holler, which checks it's the
+   host; viewers read from Centrifugo directly.
 7. **JSON, not binary.** Easy to debug. Messages are small. The encrypted part is a
    base64url string inside the JSON.
 8. **Transcription is a stub** (`LoremProvider`) behind `TranscriptionProvider`. The

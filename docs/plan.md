@@ -59,8 +59,7 @@ These are recorded in the docs, and the steps below build them:
 
 | Decision | Choice | Where |
 |---|---|---|
-| How holler signs Centrifugo tokens | ES256 key pair: holler keeps the private key, Centrifugo has only the public key | data-model section 6 |
-| Token claims Centrifugo checks | Signature, `exp`, `iss` (holler's public URL) and `aud` (`centrifugo`) | data-model section 6 |
+| How only the host publishes | The host sends messages to holler, which checks its login and host secret and publishes through Centrifugo's server API. No Centrifugo client may publish. (Changed in step 6: the original per-client token permissions are Centrifugo PRO only.) | data-model section 6 |
 | Session ID | 128 bits from `crypto/rand`, 22 base64url characters | data-model sections 1 and 6 |
 | Host secret input | Session ID and user ID, each preceded by its length | data-model section 6 |
 | Centrifugo engine | Redis | architecture.md, "Scaling" |
@@ -77,8 +76,7 @@ These are recorded in the docs, and the steps below build them:
   `svelte-check`, `npm audit`, and a secrets scan.
 - Compose starts Caddy, holler, Centrifugo, Redis and Pocket ID, all with health
   checks, each image pinned to the exact version above.
-- Generate the ES256 key pair for local dev with a `just` task; the private key goes in
-  `.env`, which isn't committed.
+- Generate the dev keys with a `just` task; they go in `.env`, which isn't committed.
 
 **Tests**
 - CI passes on the empty project.
@@ -141,19 +139,18 @@ These are recorded in the docs, and the steps below build them:
 - A cross-origin `POST` is refused.
 - A login started on one holler instance finishes on another.
 
-### 5. Sessions and Centrifugo tokens
+### 5. Sessions
 
-- `POST /api/sessions` and `POST /api/sessions/{id}/token`, as in data-model
-  section 6.
-- Tokens: `sub`, `exp` (1 hour), `aud`, `iss`, and permissions for this session's two
-  channels only.
+- `POST /api/sessions`, as in data-model section 6.
+- Step 6 replaced the Centrifugo connection tokens first built here with
+  `POST /api/sessions/{id}/messages` and `POST /api/sessions/{id}/viewers`.
 
 **Tests** (`go test`)
-- Both endpoints return `401` without a login cookie.
+- Every endpoint returns `401` without a login cookie.
 - The session ID has the agreed length and alphabet.
-- A token's permissions cover exactly `meta:<id>` and `seg:<id>`, and nothing else.
-- Token renewal is refused for: another user's host secret, a changed secret, a
-  secret for another session ID, and a signed-out user.
+- Publishing and the viewer count are refused for: another user's host secret, a
+  changed secret, a secret for another session ID, and a signed-out user, and nothing
+  reaches Centrifugo.
 - Host secrets can't be confused by moving characters between the session ID and the
   user ID.
 
@@ -161,23 +158,36 @@ These are recorded in the docs, and the steps below build them:
 
 - `deploy/centrifugo/config.json`: Redis engine, the `meta` and `seg` namespaces
   (history size 1, 2 h TTL, presence on `seg`), anonymous connect and subscribe, no
-  client publishing without token permission, no presence for viewers,
-  `allowed_origins`, a channel limit per connection, a message size limit, and the
-  token checks from "Decided before starting".
+  client publishing, presence or history, no tokens accepted, `allowed_origins`, a
+  channel limit per connection, a message size limit, and the server API on an
+  internal port with a key.
+- holler publishes for the host: `POST /api/sessions/{id}/messages` and
+  `POST /api/sessions/{id}/viewers` (data-model section 6), through a small client
+  for Centrifugo's server API.
 
-**Tests** (Go integration tests against Centrifugo and Redis in Compose)
+**Tests** (`go test`)
+- Only the host publishes or reads the viewer count; everyone else is refused and
+  nothing reaches Centrifugo.
+- Messages with a bad shape (version, IV, ciphertext encoding or size, extra fields)
+  are refused; holler passes on exactly `{v, iv, ct}`.
+- The API client sends the key, never follows redirects, and never puts the key in an
+  error.
+
+**Tests** (`go test -tags integration` against two Centrifugo nodes and Redis in
+Compose: `just test-centrifugo`)
 - Refused:
-  - an anonymous client publishing
-  - a viewer asking for presence or presence stats
-  - a host token publishing to another session's channels
-  - expired tokens, tokens signed with another key, and tokens with the wrong
-    `aud` or `iss`
+  - any client publishing, even one subscribed to the channel
+  - a viewer asking for presence, presence stats or history
+  - any token, including unsigned (`alg: none`) and HMAC-signed ones
   - a connection from another origin
-  - a connection subscribing to more than 2 channels
-  - a message over the size limit
-- Allowed: a host publishing and reading presence stats on its own session.
-- A new subscriber receives the last message on each channel first.
-- With two Centrifugo nodes: a message published on node A reaches a viewer on
+  - a connection subscribing to more than 2 channels, or to a channel outside
+    `meta:` and `seg:`
+  - the server API with a wrong or missing key, or on the public port
+- Allowed: holler publishing to both channels, and reading presence stats, which
+  count exactly the viewers and drop when one leaves.
+- A new subscriber that asks to recover receives the last message on each channel
+  first, then live messages, in order.
+- With two Centrifugo nodes: a message published through node A reaches a viewer on
   node B, and a viewer joining on node B gets the last message.
 - Redis holds only ciphertext: scan its keys after a session and find no plain text.
 
@@ -202,7 +212,9 @@ These are recorded in the docs, and the steps below build them:
 **Tests**
 - One contract test suite for the six requirements in data-model section 5. It runs
   against both the in-memory pair (Vitest) and the Centrifugo pair (against Compose).
-- Token renewal happens before expiry with no gap in publishing.
+- The viewer adapter asks to recover on its first subscribe (offset 0, no epoch), so
+  it gets the last message on each channel.
+- A failed publish is retried in order, and `ConnectionState` reports it.
 - `ConnectionState` goes through `reconnecting` and back to `connected` when the
   connection drops.
 
@@ -224,8 +236,8 @@ service)
 **Tests** (Playwright and scripts, two copies of each service)
 - Stop the Centrifugo node a viewer is on: the viewer reconnects to the other node and
   keeps receiving.
-- Stop the Centrifugo node the host is on: the host reconnects and keeps publishing.
-- Restart every holler instance mid-session: token renewal still works.
+- Stop a Centrifugo node: holler keeps publishing through the other one.
+- Restart every holler instance mid-session: the host's publishes retry and resume.
 - Restart Redis: clients reconnect, publishing resumes, and the behavior is written
   down in architecture.md.
 - A rolling deploy of all services during a session: the session keeps going.
@@ -253,6 +265,11 @@ delivery p95 stays under 500 ms in every scenario.
 - Run a scanner such as OWASP ZAP (baseline scan) against the deployed demo.
 - Check logs from a full run for keys, tokens, cookies and transcript text.
 - Confirm no container port other than Caddy's is reachable from outside.
+- Rate-limit signed-in hosts: nothing yet limits how often a host can create sessions
+  or publish (`POST /api/sessions`, `/messages`, `/viewers`), so one account can load
+  Centrifugo and Redis. The counters go in Redis, not holler's memory, so every
+  instance shares them. Test: a host over the limit gets `429` and nothing reaches
+  Centrifugo, while other hosts are unaffected.
 
 ### 13. Demo deployment
 

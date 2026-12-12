@@ -1,13 +1,8 @@
 package config
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"strings"
 	"testing"
 )
@@ -21,32 +16,15 @@ func randKey(t *testing.T, n int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func pemKey(t *testing.T, key any) string {
-	t.Helper()
-	der, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
-}
-
-func ecKey(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(curve, rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return k
-}
-
 // ValidEnv returns a complete, valid environment, as `just keys` makes it.
 func validEnv(t *testing.T) map[string]string {
 	t.Helper()
 	return map[string]string{
-		"HOLLER_PUBLIC_URL":        "https://holler.example.com",
-		"HOLLER_SESSION_KEY":       randKey(t, 32),
-		"HOLLER_COOKIE_KEYS":       randKey(t, 64),
-		"HOLLER_TOKEN_SIGNING_KEY": pemKey(t, ecKey(t, elliptic.P256())),
+		"HOLLER_PUBLIC_URL":         "https://holler.example.com",
+		"HOLLER_SESSION_KEY":        randKey(t, 32),
+		"HOLLER_COOKIE_KEYS":        randKey(t, 64),
+		"HOLLER_CENTRIFUGO_API_URL": "http://centrifugo:9000",
+		"HOLLER_CENTRIFUGO_API_KEY": randKey(t, 32),
 	}
 }
 
@@ -67,25 +45,11 @@ func TestLoadValid(t *testing.T) {
 	if cfg.PublicURL.String() != "https://holler.example.com" || !cfg.SecureOrigin() {
 		t.Errorf("PublicURL = %v", cfg.PublicURL)
 	}
-	if len(cfg.SessionKey) != 32 || len(cfg.CookieKeys) != 2 || cfg.TokenSigningKey == nil {
-		t.Errorf("keys not loaded: %d, %d, %v", len(cfg.SessionKey), len(cfg.CookieKeys), cfg.TokenSigningKey != nil)
+	if len(cfg.SessionKey) != 32 || len(cfg.CookieKeys) != 2 || cfg.CentrifugoAPIKey != env["HOLLER_CENTRIFUGO_API_KEY"] {
+		t.Errorf("keys not loaded: %d, %d, %v", len(cfg.SessionKey), len(cfg.CookieKeys), cfg.CentrifugoAPIKey != "")
 	}
-}
-
-func TestLoadAcceptsEscapedNewlinesAndSEC1(t *testing.T) {
-	env := validEnv(t)
-	env["HOLLER_TOKEN_SIGNING_KEY"] = strings.ReplaceAll(env["HOLLER_TOKEN_SIGNING_KEY"], "\n", `\n`)
-	if _, err := Load(getenv(env)); err != nil {
-		t.Errorf("escaped newlines: %v", err)
-	}
-
-	der, err := x509.MarshalECPrivateKey(ecKey(t, elliptic.P256()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	env["HOLLER_TOKEN_SIGNING_KEY"] = string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))
-	if _, err := Load(getenv(env)); err != nil {
-		t.Errorf("SEC 1 key: %v", err)
+	if cfg.CentrifugoAPIURL.String() != "http://centrifugo:9000" {
+		t.Errorf("CentrifugoAPIURL = %v", cfg.CentrifugoAPIURL)
 	}
 }
 
@@ -126,17 +90,6 @@ func TestLoadPublicURL(t *testing.T) {
 
 // Every missing or weak setting stops startup, and the error names it.
 func TestLoadRefused(t *testing.T) {
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p256 := ecKey(t, elliptic.P256())
-	pubDER, err := x509.MarshalPKIXPublicKey(&p256.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	publicPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}))
-
 	tests := []struct {
 		name, key, value string
 	}{
@@ -158,12 +111,15 @@ func TestLoadRefused(t *testing.T) {
 		{"long cookie key", "HOLLER_COOKIE_KEYS", randKey(t, 96)},
 		{"one bad cookie key of two", "HOLLER_COOKIE_KEYS", randKey(t, 64) + "," + randKey(t, 16)},
 		{"empty cookie key in list", "HOLLER_COOKIE_KEYS", randKey(t, 64) + ","},
-		{"missing signing key", "HOLLER_TOKEN_SIGNING_KEY", ""},
-		{"signing key not PEM", "HOLLER_TOKEN_SIGNING_KEY", "replace-me"},
-		{"public key as signing key", "HOLLER_TOKEN_SIGNING_KEY", publicPEM},
-		{"P-384 signing key", "HOLLER_TOKEN_SIGNING_KEY", pemKey(t, ecKey(t, elliptic.P384()))},
-		{"RSA signing key", "HOLLER_TOKEN_SIGNING_KEY", pemKey(t, rsaKey)},
-		{"corrupt signing key", "HOLLER_TOKEN_SIGNING_KEY", "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"},
+		{"missing Centrifugo API URL", "HOLLER_CENTRIFUGO_API_URL", ""},
+		{"Centrifugo API URL without scheme", "HOLLER_CENTRIFUGO_API_URL", "relay.internal:9000"},
+		{"Centrifugo API URL with a path", "HOLLER_CENTRIFUGO_API_URL", "http://centrifugo:9000/api"},
+		{"Centrifugo API URL with a query", "HOLLER_CENTRIFUGO_API_URL", "http://centrifugo:9000?x=1"},
+		{"Centrifugo API URL with user info", "HOLLER_CENTRIFUGO_API_URL", "http://user:pw@centrifugo:9000"},
+		{"missing Centrifugo API key", "HOLLER_CENTRIFUGO_API_KEY", ""},
+		{"placeholder Centrifugo API key", "HOLLER_CENTRIFUGO_API_KEY", "replace-me"},
+		{"short Centrifugo API key", "HOLLER_CENTRIFUGO_API_KEY", strings.Repeat("k", 31)},
+		{"Centrifugo API key with a space", "HOLLER_CENTRIFUGO_API_KEY", strings.Repeat("k", 32) + " x"},
 		{"bad dev flag", "HOLLER_DEV", "maybe"},
 	}
 	for _, tt := range tests {
@@ -189,7 +145,7 @@ func TestLoadReportsEveryProblem(t *testing.T) {
 	if err == nil {
 		t.Fatal("Load succeeded with an empty environment")
 	}
-	for _, name := range []string{"HOLLER_PUBLIC_URL", "HOLLER_SESSION_KEY", "HOLLER_COOKIE_KEYS", "HOLLER_TOKEN_SIGNING_KEY"} {
+	for _, name := range []string{"HOLLER_PUBLIC_URL", "HOLLER_SESSION_KEY", "HOLLER_COOKIE_KEYS", "HOLLER_CENTRIFUGO_API_URL", "HOLLER_CENTRIFUGO_API_KEY"} {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("error doesn't mention %s: %v", name, err)
 		}

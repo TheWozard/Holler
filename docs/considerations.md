@@ -85,6 +85,41 @@ bottleneck.
 **Why:** Redis to start. Valkey is a config change if Redis's licensing or a managed
 offering makes it the better fit.
 
+## Host publishing
+
+The host publishes through holler's API, which checks the login cookie and host
+secret and calls Centrifugo's server API (data-model section 6).
+
+### Host connects to Centrifugo with a per-session token (`caps`) — Rejected
+**Pros:** The host's messages skip holler; holler only signs a token every hour.
+**Cons:** Centrifugo's per-connection permissions (the `caps` claim) are a Centrifugo
+PRO feature. Open-source Centrifugo ignores them, so the host can't publish. Step 6's
+tests found this after step 5 had built the tokens.
+**Why:** Publishing through holler works on open-source Centrifugo and reuses the host
+secret check holler already has. If holler's load from publishing ever matters,
+Centrifugo PRO brings this back.
+
+### Centrifugo PRO — Deferred
+**Pros:** `caps` works, so the host publishes straight to Centrifugo, as first
+designed.
+**Cons:** A paid license for a demo.
+**Why:** Not needed: publishing through holler costs one short request per message.
+
+### Namespace options (`allow_publish_for_client`, `allow_presence_for_subscriber`) — Rejected
+**Pros:** No holler code on the publish path.
+**Cons:** They apply to every client in the namespace: any signed-in host could
+publish to every session, or every viewer could read presence.
+**Why:** Breaks "only the host publishes".
+
+### Centrifugo publish proxy — Rejected
+**Pros:** The host stays on a WebSocket; Centrifugo asks holler to approve each
+publish.
+**Cons:** Still an HTTP call to holler per message, and holler would need to know who
+owns each session (stored state, or ownership encoded in the session ID). Presence
+stats still have no host-only permission, so the viewer count would need holler
+anyway.
+**Why:** More moving parts than publishing through holler, for the same calls.
+
 ---
 
 ## Scaling
@@ -251,13 +286,6 @@ configuration.
 from the tailnet.
 **Cons:** Only works for people on our tailnet.
 **Why:** Hosts shouldn't need to join a private network.
-
-### One shared key for Centrifugo tokens (HS256) — Rejected
-**Pros:** One secret, simpler setup.
-**Cons:** Centrifugo would hold a key that can also create host tokens. Anyone who read
-Centrifugo's config could publish to any session.
-**Why:** With an ES256 key pair, only holler can create tokens. Centrifugo gets the
-public key, which is safe to leak.
 
 ---
 

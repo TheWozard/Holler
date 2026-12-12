@@ -1,40 +1,70 @@
 package session
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
-	"time"
-
-	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/TheWozard/holler/server/internal/auth"
 )
-
-const issuer = "https://holler.example.com"
 
 var (
 	alice = auth.User{ID: "https://auth.example.com#alice", Name: "Alice"}
 	bob   = auth.User{ID: "https://auth.example.com#bob", Name: "Bob"}
 )
 
-type harness struct {
-	api *API
-	mux *http.ServeMux
-	key *ecdsa.PrivateKey
+// fakeRelay records what reaches Centrifugo.
+type fakeRelay struct {
+	mu        sync.Mutex
+	published []published
+	asked     []string
+	viewers   int
+	err       error
 }
 
-func newHarness(t *testing.T, sessionKey []byte, signingKey *ecdsa.PrivateKey) *harness {
+type published struct {
+	channel string
+	data    string
+}
+
+func (f *fakeRelay) Publish(_ context.Context, channel string, data []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	f.published = append(f.published, published{channel, string(data)})
+	return nil
+}
+
+func (f *fakeRelay) PresenceStats(_ context.Context, channel string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asked = append(f.asked, channel)
+	return f.viewers, f.err
+}
+
+type harness struct {
+	api   *API
+	mux   *http.ServeMux
+	relay *fakeRelay
+	logs  *bytes.Buffer
+}
+
+func newHarness(t *testing.T, sessionKey []byte) *harness {
 	t.Helper()
+	relay := &fakeRelay{}
+	logs := &bytes.Buffer{}
 	api := &API{
 		// Tests sign in by naming the user in a header.
 		User: func(r *http.Request) (auth.User, bool) {
@@ -47,21 +77,12 @@ func newHarness(t *testing.T, sessionKey []byte, signingKey *ecdsa.PrivateKey) *
 			return auth.User{}, false
 		},
 		SessionKey: sessionKey,
-		Signer:     Signer{Key: signingKey, Issuer: issuer},
-		Logger:     slog.New(slog.DiscardHandler),
+		Relay:      relay,
+		Logger:     slog.New(slog.NewTextHandler(logs, nil)),
 	}
 	mux := http.NewServeMux()
 	api.Register(mux)
-	return &harness{api: api, mux: mux, key: signingKey}
-}
-
-func newSigningKey(t *testing.T) *ecdsa.PrivateKey {
-	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return k
+	return &harness{api: api, mux: mux, relay: relay, logs: logs}
 }
 
 func (h *harness) post(user, path, body string) *httptest.ResponseRecorder {
@@ -90,42 +111,48 @@ func (h *harness) create(t *testing.T, user string) CreateResponse {
 	return cr
 }
 
-func (h *harness) renew(user, id, secret string) *httptest.ResponseRecorder {
-	body, _ := json.Marshal(map[string]string{"hostSecret": secret})
-	return h.post(user, "/api/sessions/"+id+"/token", string(body))
+// wire makes a well-formed WireMessage. holler can't tell real ciphertext
+// from random bytes, so random bytes do.
+func wire(ctBytes int) WireMessage {
+	return WireMessage{
+		V:  1,
+		IV: b64.EncodeToString(bytes.Repeat([]byte{7}, IVBytes)),
+		CT: b64.EncodeToString(bytes.Repeat([]byte{9}, ctBytes)),
+	}
 }
 
-// parseToken checks the signature with the public key, as Centrifugo does.
-func (h *harness) parseToken(t *testing.T, raw string) *Claims {
-	t.Helper()
-	claims := &Claims{}
-	_, err := jwt.ParseWithClaims(raw, claims, func(*jwt.Token) (any, error) { return &h.key.PublicKey, nil },
-		jwt.WithValidMethods([]string{"ES256"}), jwt.WithIssuer(issuer), jwt.WithAudience(Audience),
-		jwt.WithExpirationRequired())
-	if err != nil {
-		t.Fatalf("token doesn't verify: %v", err)
-	}
-	return claims
+func (h *harness) publish(user, id, secret, channel string, m WireMessage) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(PublishRequest{HostSecret: secret, Channel: channel, Message: m})
+	return h.post(user, "/api/sessions/"+id+"/messages", string(body))
+}
+
+func (h *harness) viewers(user, id, secret string) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(HostRequest{HostSecret: secret})
+	return h.post(user, "/api/sessions/"+id+"/viewers", string(body))
 }
 
 func TestEndpointsNeedSignIn(t *testing.T) {
-	h := newHarness(t, key(t), newSigningKey(t))
+	h := newHarness(t, key(t))
 	cr := h.create(t, "alice")
 	for name, rec := range map[string]*httptest.ResponseRecorder{
-		"create": h.post("", "/api/sessions", ""),
-		"renew":  h.renew("", cr.SessionID, cr.HostSecret),
+		"create":  h.post("", "/api/sessions", ""),
+		"publish": h.publish("", cr.SessionID, cr.HostSecret, "seg", wire(32)),
+		"viewers": h.viewers("", cr.SessionID, cr.HostSecret),
 	} {
 		if rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s signed out: %d, want 401", name, rec.Code)
 		}
-		if strings.Contains(rec.Body.String(), "token") && strings.Contains(rec.Body.String(), "ey") {
-			t.Errorf("%s signed out returned a token", name)
+		if rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: response may be cached", name)
 		}
+	}
+	if len(h.relay.published) != 0 || len(h.relay.asked) != 0 {
+		t.Error("a signed-out request reached the relay")
 	}
 }
 
 func TestCreate(t *testing.T) {
-	h := newHarness(t, key(t), newSigningKey(t))
+	h := newHarness(t, key(t))
 	rec := h.post("alice", "/api/sessions", "")
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status %d", rec.Code)
@@ -142,7 +169,7 @@ func TestCreate(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	if want := []string{"hostSecret", "sessionId", "token"}; !reflect.DeepEqual(keys, want) {
+	if want := []string{"hostSecret", "sessionId"}; !reflect.DeepEqual(keys, want) {
 		t.Errorf("response fields %v, want %v", keys, want)
 	}
 
@@ -158,89 +185,62 @@ func TestCreate(t *testing.T) {
 	}
 }
 
-// The token allows exactly: publishing to meta:<id> and seg:<id>, and
-// presence stats on seg:<id>. No other channel, right or claim.
-func TestTokenCoversOnlyThisSession(t *testing.T) {
-	h := newHarness(t, key(t), newSigningKey(t))
-	before := time.Now()
+func TestPublish(t *testing.T) {
+	h := newHarness(t, key(t))
 	cr := h.create(t, "alice")
-	claims := h.parseToken(t, cr.Token)
+	m := wire(64)
 
-	if claims.Subject != alice.ID {
-		t.Errorf("sub = %q, want %q", claims.Subject, alice.ID)
+	for channel, want := range map[string]string{"seg": SegChannel(cr.SessionID), "meta": MetaChannel(cr.SessionID)} {
+		h.relay.published = nil
+		rec := h.publish("alice", cr.SessionID, cr.HostSecret, channel, m)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s: status %d, body %s", channel, rec.Code, rec.Body)
+		}
+		if len(h.relay.published) != 1 || h.relay.published[0].channel != want {
+			t.Fatalf("%s: published %+v, want one message on %s", channel, h.relay.published, want)
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(h.relay.published[0].data), &got); err != nil {
+			t.Fatal(err)
+		}
+		wantData := map[string]any{"v": float64(1), "iv": m.IV, "ct": m.CT}
+		if !reflect.DeepEqual(got, wantData) {
+			t.Errorf("%s: relayed %v, want exactly %v", channel, got, wantData)
+		}
 	}
-	exp := claims.ExpiresAt.Time
-	if exp.Before(before.Add(TokenTTL-time.Minute)) || exp.After(time.Now().Add(TokenTTL+time.Second)) {
-		t.Errorf("exp = %v, want about 1 h from now", exp)
-	}
-	want := []Capability{
-		{Channels: []string{"meta:" + cr.SessionID, "seg:" + cr.SessionID}, Allow: []string{"pub"}},
-		{Channels: []string{"seg:" + cr.SessionID}, Allow: []string{"prs"}},
-	}
-	if !reflect.DeepEqual(claims.Caps, want) {
-		t.Errorf("caps = %+v, want %+v", claims.Caps, want)
-	}
-
-	// No claim beyond these: Centrifugo also reads claims such as
-	// "channels", "subs" and "info", which would grant more.
-	payload, err := base64.RawURLEncoding.DecodeString(strings.Split(cr.Token, ".")[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var all map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &all); err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for k := range all {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	if want := []string{"aud", "caps", "exp", "iat", "iss", "sub"}; !reflect.DeepEqual(names, want) {
-		t.Errorf("claims %v, want exactly %v", names, want)
+	if strings.Contains(h.logs.String(), m.CT) {
+		t.Error("the message was logged")
 	}
 }
 
-func TestTokenFailsWithAnotherKey(t *testing.T) {
-	h := newHarness(t, key(t), newSigningKey(t))
-	other := newHarness(t, key(t), newSigningKey(t))
-	cr := other.create(t, "alice")
-	_, err := jwt.Parse(cr.Token, func(*jwt.Token) (any, error) { return &h.key.PublicKey, nil },
-		jwt.WithValidMethods([]string{"ES256"}))
-	if err == nil {
-		t.Error("token signed with another key verified")
-	}
-}
-
-func TestRenew(t *testing.T) {
-	h := newHarness(t, key(t), newSigningKey(t))
+// Newer protocol versions pass: viewers decide what they can read.
+func TestPublishNewerVersion(t *testing.T) {
+	h := newHarness(t, key(t))
 	cr := h.create(t, "alice")
-	rec := h.renew("alice", cr.SessionID, cr.HostSecret)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("renew: status %d, body %s", rec.Code, rec.Body)
-	}
-	var tr tokenResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &tr); err != nil {
-		t.Fatal(err)
-	}
-	claims := h.parseToken(t, tr.Token)
-	if claims.Subject != alice.ID || claims.Caps[0].Channels[0] != "meta:"+cr.SessionID {
-		t.Errorf("renewed token claims: %+v", claims)
+	m := wire(32)
+	m.V = 2
+	if rec := h.publish("alice", cr.SessionID, cr.HostSecret, "seg", m); rec.Code != http.StatusNoContent {
+		t.Errorf("v2: status %d", rec.Code)
 	}
 }
 
-// Renewal works on any holler instance that shares the keys.
-func TestRenewOnAnotherInstance(t *testing.T) {
-	sk, tk := key(t), newSigningKey(t)
-	a, b := newHarness(t, sk, tk), newHarness(t, sk, tk)
+// Works on any holler instance that shares the session key.
+func TestPublishOnAnotherInstance(t *testing.T) {
+	sk := key(t)
+	a, b := newHarness(t, sk), newHarness(t, sk)
 	cr := a.create(t, "alice")
-	if rec := b.renew("alice", cr.SessionID, cr.HostSecret); rec.Code != http.StatusOK {
-		t.Errorf("renew on another instance: %d", rec.Code)
+	if rec := b.publish("alice", cr.SessionID, cr.HostSecret, "seg", wire(32)); rec.Code != http.StatusNoContent {
+		t.Errorf("publish on another instance: %d", rec.Code)
+	}
+	if rec := b.viewers("alice", cr.SessionID, cr.HostSecret); rec.Code != http.StatusOK {
+		t.Errorf("viewers on another instance: %d", rec.Code)
 	}
 }
 
-func TestRenewRefused(t *testing.T) {
-	h := newHarness(t, key(t), newSigningKey(t))
+// Only the host publishes or counts viewers: everyone else is refused, and
+// nothing reaches the relay.
+func TestOnlyTheHost(t *testing.T) {
+	h := newHarness(t, key(t))
 	mine := h.create(t, "alice")
 	other := h.create(t, "alice")
 	bobs := h.create(t, "bob")
@@ -262,36 +262,72 @@ func TestRenewRefused(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := h.renew(tt.user, tt.id, tt.secret)
-			if rec.Code != tt.status {
-				t.Errorf("status %d, want %d", rec.Code, tt.status)
+			if rec := h.publish(tt.user, tt.id, tt.secret, "seg", wire(32)); rec.Code != tt.status {
+				t.Errorf("publish: status %d, want %d", rec.Code, tt.status)
 			}
-			if strings.Contains(rec.Body.String(), `"token"`) {
-				t.Error("refused request returned a token")
+			if rec := h.viewers(tt.user, tt.id, tt.secret); rec.Code != tt.status {
+				t.Errorf("viewers: status %d, want %d", rec.Code, tt.status)
+			} else if strings.Contains(rec.Body.String(), "viewers") {
+				t.Error("refused request got a viewer count")
 			}
 		})
 	}
+	if len(h.relay.published) != 0 || len(h.relay.asked) != 0 {
+		t.Errorf("refused requests reached the relay: %+v %+v", h.relay.published, h.relay.asked)
+	}
 }
 
-func TestRenewBadRequests(t *testing.T) {
-	h := newHarness(t, key(t), newSigningKey(t))
+func TestPublishRefusesBadMessages(t *testing.T) {
+	h := newHarness(t, key(t))
 	cr := h.create(t, "alice")
-	path := "/api/sessions/" + cr.SessionID + "/token"
+	path := "/api/sessions/" + cr.SessionID + "/messages"
+	good := wire(32)
+	edit := func(f func(*WireMessage)) WireMessage { m := good; f(&m); return m }
 
+	messages := map[string]WireMessage{
+		"no version":          edit(func(m *WireMessage) { m.V = 0 }),
+		"negative version":    edit(func(m *WireMessage) { m.V = -1 }),
+		"short iv":            edit(func(m *WireMessage) { m.IV = b64.EncodeToString(make([]byte, 11)) }),
+		"long iv":             edit(func(m *WireMessage) { m.IV = b64.EncodeToString(make([]byte, 13)) }),
+		"padded iv":           edit(func(m *WireMessage) { m.IV += "=" }),
+		"standard base64 ct":  edit(func(m *WireMessage) { m.CT = base64.RawStdEncoding.EncodeToString(bytes.Repeat([]byte{0xfb}, 32)) }),
+		"empty ct":            edit(func(m *WireMessage) { m.CT = "" }),
+		"ct shorter than tag": edit(func(m *WireMessage) { m.CT = b64.EncodeToString(make([]byte, TagBytes-1)) }),
+		"non-canonical ct":    edit(func(m *WireMessage) { m.CT = good.CT[:len(good.CT)-1] + "B" }),
+		"ct too long":         wire(MaxCiphertextChars), // ~21 KiB of base64
+	}
+	for name, m := range messages {
+		if rec := h.publish("alice", cr.SessionID, cr.HostSecret, "seg", m); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", name, rec.Code)
+		}
+	}
+	for _, channel := range []string{"", "segs", "SEG", "seg:" + cr.SessionID, "admin"} {
+		if rec := h.publish("alice", cr.SessionID, cr.HostSecret, channel, good); rec.Code != http.StatusBadRequest {
+			t.Errorf("channel %q: status %d, want 400", channel, rec.Code)
+		}
+	}
+
+	secret := `"hostSecret":"` + cr.HostSecret + `"`
+	msg := `"message":{"v":1,"iv":"` + good.IV + `","ct":"` + good.CT + `"}`
 	for name, body := range map[string]string{
-		"not JSON":         "hostSecret=" + cr.HostSecret,
-		"array":            `["` + cr.HostSecret + `"]`,
-		"unknown field":    `{"hostSecret":"` + cr.HostSecret + `","admin":true}`,
-		"two objects":      `{"hostSecret":"x"}{"hostSecret":"` + cr.HostSecret + `"}`,
-		"wrong type":       `{"hostSecret":42}`,
-		"trailing garbage": `{"hostSecret":"` + cr.HostSecret + `"} x`,
+		"not JSON":            "hostSecret=" + cr.HostSecret,
+		"array":               `["` + cr.HostSecret + `"]`,
+		"unknown field":       `{` + secret + `,"channel":"seg",` + msg + `,"admin":true}`,
+		"unknown msg field":   `{` + secret + `,"channel":"seg","message":{"v":1,"iv":"` + good.IV + `","ct":"` + good.CT + `","text":"hi"}}`,
+		"fractional version":  `{` + secret + `,"channel":"seg","message":{"v":1.5,"iv":"` + good.IV + `","ct":"` + good.CT + `"}}`,
+		"message as a string": `{` + secret + `,"channel":"seg","message":"hello"}`,
+		"two objects":         `{` + secret + `}{` + secret + `}`,
+		"trailing garbage":    `{` + secret + `,"channel":"seg",` + msg + `} x`,
 	} {
 		if rec := h.post("alice", path, body); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", name, rec.Code)
 		}
 	}
+	if len(h.relay.published) != 0 {
+		t.Errorf("bad messages reached the relay: %+v", h.relay.published)
+	}
 
-	req := httptest.NewRequest("POST", path, strings.NewReader(`{"hostSecret":"`+cr.HostSecret+`"}`))
+	req := httptest.NewRequest("POST", path, strings.NewReader(`{`+secret+`,"channel":"seg",`+msg+`}`))
 	req.Header.Set("Content-Type", "text/plain")
 	req.Header.Set("X-Test-User", "alice")
 	rec := httptest.NewRecorder()
@@ -300,12 +336,67 @@ func TestRenewBadRequests(t *testing.T) {
 		t.Errorf("text/plain body: status %d, want 415", rec.Code)
 	}
 
-	req = httptest.NewRequest("POST", path, strings.NewReader(`{"hostSecret":"`+cr.HostSecret+`"}`))
+	req = httptest.NewRequest("POST", path, strings.NewReader(`{`+secret+`,"channel":"seg",`+msg+`}`))
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("X-Test-User", "alice")
 	rec = httptest.NewRecorder()
 	h.mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("JSON with charset: status %d, want 204", rec.Code)
+	}
+}
+
+// The largest message allowed passes.
+func TestPublishLargestMessage(t *testing.T) {
+	h := newHarness(t, key(t))
+	cr := h.create(t, "alice")
+	m := wire(MaxCiphertextChars * 3 / 4) // exactly MaxCiphertextChars characters
+	if len(m.CT) != MaxCiphertextChars {
+		t.Fatalf("ct is %d characters", len(m.CT))
+	}
+	if rec := h.publish("alice", cr.SessionID, cr.HostSecret, "seg", m); rec.Code != http.StatusNoContent {
+		t.Errorf("status %d", rec.Code)
+	}
+}
+
+func TestViewers(t *testing.T) {
+	h := newHarness(t, key(t))
+	cr := h.create(t, "alice")
+	h.relay.viewers = 42
+	rec := h.viewers("alice", cr.SessionID, cr.HostSecret)
 	if rec.Code != http.StatusOK {
-		t.Errorf("JSON with charset: status %d, want 200", rec.Code)
+		t.Fatalf("status %d, body %s", rec.Code, rec.Body)
+	}
+	var vr ViewersResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &vr); err != nil {
+		t.Fatal(err)
+	}
+	if vr.Viewers != 42 {
+		t.Errorf("viewers = %d, want 42", vr.Viewers)
+	}
+	if want := []string{SegChannel(cr.SessionID)}; !reflect.DeepEqual(h.relay.asked, want) {
+		t.Errorf("asked about %v, want %v", h.relay.asked, want)
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Error("response may be cached")
+	}
+}
+
+func TestRelayDown(t *testing.T) {
+	h := newHarness(t, key(t))
+	cr := h.create(t, "alice")
+	h.relay.err = errors.New("connection refused")
+	if rec := h.publish("alice", cr.SessionID, cr.HostSecret, "seg", wire(32)); rec.Code != http.StatusBadGateway {
+		t.Errorf("publish: status %d, want 502", rec.Code)
+	}
+	rec := h.viewers("alice", cr.SessionID, cr.HostSecret)
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("viewers: status %d, want 502", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "connection refused") {
+		t.Error("relay error shown to the client")
+	}
+	if !strings.Contains(h.logs.String(), "connection refused") {
+		t.Error("relay error not logged")
 	}
 }

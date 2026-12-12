@@ -1,0 +1,14 @@
+# Test override for the Centrifugo integration tests (`just test-centrifugo`).
+# Publishes Centrifugo and Redis on random localhost ports, so it works with
+# --scale centrifugo=2. Run it under its own project name (holler-test) so it
+# never touches the stack from `just up`.
+
+services:
+  centrifugo:
+    ports:
+      - "127.0.0.1::8000"
+      - "127.0.0.1::9000"
+
+  redis:
+    ports:
+      - "127.0.0.1::6379"

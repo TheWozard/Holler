@@ -56,3 +56,7 @@ func writeField(mac interface{ Write([]byte) (int, error) }, s string) {
 	_, _ = mac.Write(n[:]) // hash writes never fail
 	_, _ = mac.Write([]byte(s))
 }
+
+// MetaChannel and SegChannel name a session's two Centrifugo channels.
+func MetaChannel(id string) string { return "meta:" + id }
+func SegChannel(id string) string  { return "seg:" + id }
