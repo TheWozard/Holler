@@ -32,13 +32,17 @@ HOLLER_COOKIE_KEYS=$(rand_b64url 64)
 HOLLER_CENTRIFUGO_API_KEY=$(rand_b64url 32)
 
 # Host sign-in is off until these are set: create Holler's OIDC client in
-# Pocket ID (callback URL <holler address>/auth/callback), then uncomment all
-# three. Setting only some of them stops holler from starting.
-# OIDC_ISSUER_URL=http://localhost:1411
+# Pocket ID at https://auth.localhost:8443 (callback URLs
+# https://localhost:8443/auth/callback and http://localhost:8080/auth/callback),
+# then uncomment all three. Setting only some of them stops holler from
+# starting. \`just dev\` uses http://localhost:1411 as the issuer instead.
+# OIDC_ISSUER_URL=https://auth.localhost:8443
 # OIDC_CLIENT_ID=
 # OIDC_CLIENT_SECRET=
+# Inside Docker, holler reaches Pocket ID here rather than through Caddy.
+OIDC_INTERNAL_URL=http://pocket-id:1411
 
-POCKET_ID_URL=http://localhost:1411
+POCKET_ID_URL=https://auth.localhost:8443
 POCKET_ID_ENCRYPTION_KEY=$(openssl rand -base64 32)
 
 # Dev mode only.

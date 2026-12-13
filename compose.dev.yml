@@ -18,3 +18,8 @@ services:
   pocket-id:
     ports:
       - "127.0.0.1:1411:1411"
+    environment:
+      # No Caddy in dev: browsers and holler reach Pocket ID on localhost.
+      # Passkeys are tied to the hostname, so ones made here don't work at the
+      # full stack's https://auth.localhost and the other way round.
+      APP_URL: http://localhost:1411

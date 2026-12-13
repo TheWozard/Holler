@@ -85,6 +85,13 @@ func New(o Options) (*Auth, error) {
 	if o.HTTPClient == nil {
 		o.HTTPClient = &http.Client{Timeout: 10 * time.Second}
 	}
+	if o.OIDC != nil && o.OIDC.InternalURL != "" {
+		c, err := internalClient(o.HTTPClient, o.OIDC.IssuerURL, o.OIDC.InternalURL)
+		if err != nil {
+			return nil, err
+		}
+		o.HTTPClient = c
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}

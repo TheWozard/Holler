@@ -72,6 +72,11 @@ type OIDC struct {
 	IssuerURL    string
 	ClientID     string
 	ClientSecret string
+	// InternalURL, if set, is where holler reaches the provider: its requests
+	// for the issuer's origin go here instead, such as http://pocket-id:1411
+	// inside Docker when the issuer's public address only works from outside.
+	// Tokens are still checked against IssuerURL.
+	InternalURL string
 }
 
 // Addr returns the listen address alone, for commands such as healthcheck
@@ -174,8 +179,11 @@ func oidcConfig(getenv func(string) string) (*OIDC, error) {
 		IssuerURL:    getenv("OIDC_ISSUER_URL"),
 		ClientID:     getenv("OIDC_CLIENT_ID"),
 		ClientSecret: getenv("OIDC_CLIENT_SECRET"),
+		InternalURL:  getenv("OIDC_INTERNAL_URL"),
 	}
-	if o == (OIDC{}) {
+	// The internal URL alone doesn't turn sign-in on: .env can carry it
+	// before Holler's client exists at the provider.
+	if (o == OIDC{InternalURL: o.InternalURL}) {
 		return nil, nil
 	}
 	var errs []error
@@ -193,6 +201,13 @@ func oidcConfig(getenv func(string) string) (*OIDC, error) {
 			errs = append(errs, errors.New("OIDC_ISSUER_URL: want an https URL with no query or fragment"))
 		case u.Scheme != "https" && !(u.Scheme == "http" && IsLoopbackHost(u.Hostname())):
 			errs = append(errs, errors.New("OIDC_ISSUER_URL: must use https (plain http is only allowed for localhost)"))
+		}
+	}
+	if o.InternalURL != "" {
+		u, err := url.Parse(o.InternalURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+			u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+			errs = append(errs, errors.New("OIDC_INTERNAL_URL: want an http or https origin, such as http://pocket-id:1411"))
 		}
 	}
 	if len(errs) > 0 {

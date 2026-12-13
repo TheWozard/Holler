@@ -357,9 +357,26 @@ scaled.
 Run `just keys` once first: it writes `.env` with fresh keys and won't overwrite an
 existing one.
 
-**Pocket ID setup.** On first run, you create an admin account and an OIDC client for
-Holler in Pocket ID's web UI. The callback URL is `<holler URL>/auth/callback`, and the
-client ID and secret go into `.env`.
+**Pocket ID setup.** Pocket ID runs behind Caddy at `https://auth.localhost:8443`
+(`POCKET_ID_URL`): `*.localhost` names reach your own machine without DNS, and Caddy
+gives them certificates from its local CA. holler reaches the same Pocket ID inside
+Docker at `OIDC_INTERNAL_URL` (`http://pocket-id:1411`), while checking tokens against
+the public issuer URL. Once:
+
+1. `just up`, then `just local-ca` and trust the certificate it exports, so browsers
+   show no warning (they may refuse passkeys on a page with one).
+2. At `https://auth.localhost:8443/signup/setup`, create the admin account and its
+   passkey.
+3. Under Clients, add a confidential client named Holler with the callback URLs
+   `https://localhost:8443/auth/callback` (and `http://localhost:8080/auth/callback`
+   for `just dev`). Under its Access tab, allow all users.
+4. Put its client ID and secret into `.env` as `OIDC_CLIENT_ID` and
+   `OIDC_CLIENT_SECRET`, uncomment `OIDC_ISSUER_URL=https://auth.localhost:8443`, and
+   run `just up` again.
+
+`just dev` has no Caddy, so there Pocket ID is at `http://localhost:1411` and holler
+uses that as the issuer. Passkeys are tied to the hostname, so each address needs its
+own passkey on the same account.
 
 **Passkeys need a secure origin.** On `localhost` that's automatic. Anywhere else,
 Pocket ID must be on HTTPS, and passkeys are tied to its hostname, so changing the
@@ -415,8 +432,10 @@ centrifugo=2`. Across several machines, the same containers run behind a load
 balancer, with one shared Redis.
 
 Pocket ID needs **its own HTTPS hostname** (for example `auth.<domain>`), next to
-Holler's. Its public issuer URL must be reachable both from hosts' browsers and from
-the `holler` container, because OIDC checks that the two match.
+Holler's, and Caddy serves it (`POCKET_ID_SITE_ADDRESS`). Hosts' browsers use its
+public issuer URL. holler must check tokens against that same URL, but may reach the
+provider another way: `OIDC_INTERNAL_URL` sends its requests to Pocket ID's container
+directly.
 
 Configuration is through environment variables:
 
@@ -429,9 +448,11 @@ Configuration is through environment variables:
 | `OIDC_ISSUER_URL`     | holler      | The provider's issuer URL (Pocket ID's public address) |
 | `OIDC_CLIENT_ID`      | holler      | Holler's client ID at the provider              |
 | `OIDC_CLIENT_SECRET`  | holler      | Holler's client secret at the provider          |
+| `OIDC_INTERNAL_URL`   | holler      | Optional: where holler reaches the provider when the issuer URL only works from outside Docker, such as `http://pocket-id:1411`. Only the connection changes; tokens are still checked against `OIDC_ISSUER_URL` |
 | `HOLLER_CENTRIFUGO_API_KEY` | holler, Centrifugo | Key for Centrifugo's server API: at least 32 characters (`just keys` makes 32 random bytes, base64url) |
 | `HOLLER_CENTRIFUGO_API_URL` | holler | Centrifugo's server API, on its internal port: `http://centrifugo:9000` in `docker-compose.yml`, `http://127.0.0.1:9000` in dev |
-| `POCKET_ID_URL`       | Pocket ID   | Pocket ID's public address                      |
+| `POCKET_ID_URL`       | Pocket ID   | Pocket ID's public address (`https://auth.localhost:8443` locally) |
+| `POCKET_ID_SITE_ADDRESS` | Caddy    | The hostname Caddy serves Pocket ID on (default `auth.localhost`) |
 | `POCKET_ID_ENCRYPTION_KEY` | Pocket ID | Encrypts Pocket ID's stored data            |
 | `HOLLER_SITE_ADDRESS` | Caddy       | The public hostname Caddy serves and gets a certificate for |
 | `HOLLER_HTTPS_PORT`   | Caddy       | Host port for HTTPS (default `8443`)            |

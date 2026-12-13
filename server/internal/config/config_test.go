@@ -219,6 +219,13 @@ func TestLoadOIDC(t *testing.T) {
 	if _, err := Load(getenv(env)); err != nil {
 		t.Errorf("localhost issuer: %v", err)
 	}
+
+	env["OIDC_ISSUER_URL"] = "https://auth.localhost:8443"
+	env["OIDC_INTERNAL_URL"] = "http://pocket-id:1411"
+	cfg, err = Load(getenv(env))
+	if err != nil || cfg.OIDC.InternalURL != "http://pocket-id:1411" {
+		t.Errorf("internal URL: OIDC = %+v, err = %v", cfg.OIDC, err)
+	}
 }
 
 func TestLoadOIDCRefused(t *testing.T) {
@@ -233,6 +240,10 @@ func TestLoadOIDCRefused(t *testing.T) {
 		{"missing client secret", "OIDC_CLIENT_SECRET", ""},
 		{"plain http issuer", "OIDC_ISSUER_URL", "http://auth.example.com"},
 		{"issuer with a query", "OIDC_ISSUER_URL", "https://auth.example.com?x=1"},
+		{"internal URL with a path", "OIDC_INTERNAL_URL", "http://pocket-id:1411/api"},
+		{"internal URL without a scheme", "OIDC_INTERNAL_URL", "pocket-id:1411"},
+		{"internal URL with user info", "OIDC_INTERNAL_URL", "http://u:p@pocket-id:1411"},
+		{"internal URL ftp", "OIDC_INTERNAL_URL", "ftp://pocket-id:1411"},
 		{"relative issuer", "OIDC_ISSUER_URL", "auth.example.com"},
 	}
 	for _, tt := range tests {

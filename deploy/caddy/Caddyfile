@@ -22,6 +22,19 @@
 	}
 }
 
+# Pocket ID, the sign-in provider, on its own hostname: passkeys are tied to
+# it, and browsers and holler must both reach it at the same issuer URL.
+# Locally that's https://auth.localhost:<port>; *.localhost names reach this
+# machine without DNS, and Caddy gives them certificates from its local CA.
+# holler reaches Pocket ID directly instead (OIDC_INTERNAL_URL).
+{$POCKET_ID_SITE_ADDRESS} {
+	reverse_proxy pocket-id:1411 {
+		transport http {
+			dial_timeout 2s
+		}
+	}
+}
+
 {$HOLLER_SITE_ADDRESS} {
 	# Only the WebSocket endpoint goes to Centrifugo. Its server API and health
 	# check are on its internal port, which nothing here routes to.

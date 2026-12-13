@@ -34,6 +34,11 @@ type fakeOP struct {
 	tamper func(claims map[string]any)
 	// signWith, if set, signs ID tokens with another key.
 	signWith *ecdsa.PrivateKey
+	// public, if set, is the issuer the provider claims: an address holler
+	// can only reach through OIDC_INTERNAL_URL.
+	public string
+	// hosts records the Host header of every request.
+	hosts []string
 }
 
 type grant struct {
@@ -54,7 +59,12 @@ func newFakeOP(t *testing.T) *fakeOP {
 	mux.HandleFunc("GET /.well-known/openid-configuration", op.discovery)
 	mux.HandleFunc("GET /jwks", op.jwks)
 	mux.HandleFunc("POST /token", op.token)
-	op.srv = httptest.NewServer(mux)
+	op.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		op.mu.Lock()
+		op.hosts = append(op.hosts, r.Host)
+		op.mu.Unlock()
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(op.srv.Close)
 	return op
 }
@@ -68,7 +78,12 @@ func newECKey(t *testing.T) *ecdsa.PrivateKey {
 	return k
 }
 
-func (op *fakeOP) issuer() string { return op.srv.URL }
+func (op *fakeOP) issuer() string {
+	if op.public != "" {
+		return op.public
+	}
+	return op.srv.URL
+}
 
 func (op *fakeOP) discovery(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{

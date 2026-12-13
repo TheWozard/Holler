@@ -474,3 +474,91 @@ func TestEncodeLogin(t *testing.T) {
 		t.Error("no user ID: want an error")
 	}
 }
+
+// The provider's public address works only from browsers; holler reaches it
+// through OIDC_INTERNAL_URL, as inside Docker.
+func TestSignInThroughInternalURL(t *testing.T) {
+	op := newFakeOP(t)
+	op.public = "https://auth.unreachable.test:8443"
+	pub, _ := url.Parse(publicURL)
+	newHandler := func(internal string) http.Handler {
+		a, err := New(Options{PublicURL: pub, CookieKeys: [][]byte{newKey(t)}, OIDC: &config.OIDC{
+			IssuerURL: op.issuer(), ClientID: op.clientID, ClientSecret: op.secret, InternalURL: internal,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux := http.NewServeMux()
+		a.Register(mux)
+		return mux
+	}
+
+	t.Run("without it, the provider can't be reached", func(t *testing.T) {
+		b := newBrowser(t)
+		if resp := b.do(newHandler(""), "GET", "/auth/login"); resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("login: status %d, want 503", resp.StatusCode)
+		}
+	})
+
+	t.Run("with it, sign-in works and the provider sees its public host", func(t *testing.T) {
+		h := newHandler(op.srv.URL)
+		b := newBrowser(t)
+		resp := b.signIn(op, h, h, "user-1", "Ada")
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("callback: status %d, want 303", resp.StatusCode)
+		}
+		if status, u := b.me(h); status != http.StatusOK || u.ID != op.public+"#user-1" {
+			t.Errorf("me: %d %+v", status, u)
+		}
+		op.mu.Lock()
+		defer op.mu.Unlock()
+		if len(op.hosts) == 0 {
+			t.Fatal("the provider got no requests")
+		}
+		for _, host := range op.hosts {
+			if host != "auth.unreachable.test:8443" {
+				t.Errorf("provider saw Host %q, want the public host", host)
+			}
+		}
+	})
+
+	t.Run("a provider at the internal URL claiming another issuer is refused", func(t *testing.T) {
+		other := newFakeOP(t) // claims its own address as issuer
+		a, err := New(Options{PublicURL: pub, CookieKeys: [][]byte{newKey(t)}, OIDC: &config.OIDC{
+			IssuerURL: op.public, ClientID: other.clientID, ClientSecret: other.secret, InternalURL: other.srv.URL,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux := http.NewServeMux()
+		a.Register(mux)
+		if resp := newBrowser(t).do(mux, "GET", "/auth/login"); resp.StatusCode != http.StatusServiceUnavailable {
+			t.Errorf("login: status %d, want 503", resp.StatusCode)
+		}
+	})
+}
+
+func TestInternalClientOnlyRedirectsTheIssuer(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Host+r.URL.Path)
+	}))
+	defer srv.Close()
+	c, err := internalClient(&http.Client{}, "https://auth.example.test", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Get("https://auth.example.test/.well-known/openid-configuration"); err != nil {
+		t.Fatal(err)
+	}
+	// Another origin, or the issuer's host on another scheme or port, goes
+	// where it says.
+	for _, u := range []string{"http://auth.example.test/x", "https://auth.example.test:444/x", "https://other.example.test/x"} {
+		if _, err := c.Get(u); err == nil {
+			t.Errorf("%s: reached the internal server", u)
+		}
+	}
+	if len(got) != 1 || got[0] != "auth.example.test/.well-known/openid-configuration" {
+		t.Errorf("internal server got %v", got)
+	}
+}

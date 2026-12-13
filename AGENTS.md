@@ -51,6 +51,7 @@ docs/       design docs
 | Edge proxy tests: whole stack, two copies of each (Docker) | `just test-edge` (`EDGE_LONG=1` adds a 10-minute test; stop with `just test-edge-down`) |
 | gofmt and go vet | `just lint` |
 | Image pins | `just check-images` |
+| Export Caddy's local certificate to trust (for passkeys at `https://auth.localhost:8443`) | `just local-ca` |
 | Whole system in Docker, waits for healthy | `just up` (add `--scale holler=2 --scale centrifugo=2`) |
 | End-to-end tests: Playwright, phone screen, whole stack with two copies of each (Docker) | `just e2e` (stop with `just e2e-down`; needs `cd web && npx playwright install chromium` once) |
 

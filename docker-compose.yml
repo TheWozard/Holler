@@ -15,6 +15,7 @@ services:
       - "${HOLLER_HTTPS_PORT:-8443}:443"
     environment:
       HOLLER_SITE_ADDRESS: ${HOLLER_SITE_ADDRESS:-localhost}
+      POCKET_ID_SITE_ADDRESS: ${POCKET_ID_SITE_ADDRESS:-auth.localhost}
     volumes:
       - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
@@ -47,6 +48,8 @@ services:
       OIDC_ISSUER_URL: ${OIDC_ISSUER_URL:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      # Where holler reaches the provider, if not at its public issuer URL.
+      OIDC_INTERNAL_URL: ${OIDC_INTERNAL_URL:-}
     healthcheck:
       test: ["CMD", "/holler", "healthcheck"]
       interval: 10s

@@ -20,7 +20,9 @@ dev: _require-env
     trap 'kill 0' EXIT; \
       (cd web && npm run dev) & \
       (cd server && HOLLER_DEV=true HOLLER_PUBLIC_URL={{dev_url}} HOLLER_ADDR=127.0.0.1:8080 \
-        HOLLER_CENTRIFUGO_API_URL=http://127.0.0.1:9000 go run .) & \
+        HOLLER_CENTRIFUGO_API_URL=http://127.0.0.1:9000 \
+        OIDC_ISSUER_URL="${OIDC_CLIENT_ID:+http://localhost:1411}" OIDC_INTERNAL_URL= \
+        go run .) & \
       wait
 
 # Stop the development containers
@@ -83,7 +85,15 @@ build:
 # Start the whole system as deployed, and wait until every container is healthy
 up *args: _require-env
     docker compose up -d --build --wait {{args}}
-    @echo "Holler is up: open https://${HOLLER_SITE_ADDRESS:-localhost}:${HOLLER_HTTPS_PORT:-8443} (accept the local certificate warning)"
+    @echo "Holler is up: open https://${HOLLER_SITE_ADDRESS:-localhost}:${HOLLER_HTTPS_PORT:-8443} (run \`just local-ca\` once to trust its certificate)"
+
+# Export Caddy's local root certificate, for https://localhost and
+# https://auth.localhost. Trust it once: browsers may refuse passkeys on a page
+# with a certificate warning.
+local-ca:
+    docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt local-ca.crt
+    @echo "Wrote local-ca.crt. On macOS, trust it with:"
+    @echo "  sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain local-ca.crt"
 
 # Stop the whole system
 down:

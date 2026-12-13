@@ -309,9 +309,10 @@ delivery p95 stays under 500 ms in every scenario.
 ### 13. Demo deployment
 
 - A host, DNS for Holler and Pocket ID, HTTPS, `.env` with fresh keys, Pocket ID backups.
-- Serve Pocket ID at its own hostname through Caddy, with an issuer URL that both
-  hosts' browsers and the holler containers can reach (architecture.md,
-  "Deployment"). The local full stack can't sign in yet: use `just dev` for that.
+- Pocket ID at its own hostname through Caddy is already in place locally
+  (`https://auth.localhost:8443`, with holler reaching it at `OIDC_INTERNAL_URL`);
+  the deployment sets `POCKET_ID_SITE_ADDRESS`, `POCKET_ID_URL` and
+  `OIDC_ISSUER_URL` to the real hostname (architecture.md, "Deployment").
 - A smoke test after each deploy: sign in, start a session, a viewer sees text.
 
 ---
