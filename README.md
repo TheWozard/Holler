@@ -10,7 +10,7 @@ The name is Appalachian for a small valley, and for calling out so everyone can 
 
 ## How it works (planned)
 
-![Holler's architecture: the host's and viewers' browsers reach the Holler stack through Caddy, which balances them across copies of holler (app and API) and Centrifugo (WebSockets, backed by Redis). holler and Centrifugo scale out by adding copies. Two external providers sit beside holler: the OIDC provider that signs hosts in (Pocket ID in the demo), and the browser speech service the host's browser sends audio to.](docs/diagrams/architecture.svg)
+![Holler's architecture: the host's and viewers' browsers reach the Holler stack through Caddy, which balances them across copies of holler (app and API) and Centrifugo (WebSockets, backed by Redis). Dashed boxes mark the parts that can be swapped for cloud services: the load balancer (Caddy) and the pub/sub backend (Centrifugo and Redis). holler and Centrifugo scale out by adding copies. Two external providers sit beside holler: the OIDC provider that signs hosts in (Pocket ID in the demo), and the browser speech service the host's browser sends audio to.](docs/diagrams/architecture.svg)
 
 1. **Host signs in and starts a session.** The host's device captures audio from its
    own microphone and transcribes it. v1 uses the browser's own speech recognition
