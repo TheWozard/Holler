@@ -28,7 +28,11 @@ set -a
 set +a
 # Its own port, so it can run next to `just up`. Browsers send this origin,
 # and holler and Centrifugo only accept their own.
+# HTTPS with Caddy's local certificate, whatever .env chose.
 export HOLLER_HTTPS_PORT=${E2E_HTTPS_PORT:-28443}
+export HOLLER_HTTP_PORT=${E2E_HTTP_PORT:-28088}
+export HOLLER_SITE_ADDRESS=localhost
+export POCKET_ID_SITE_ADDRESS=auth.localhost
 export HOLLER_PUBLIC_URL="https://localhost:$HOLLER_HTTPS_PORT"
 
 "${compose[@]}" up -d --build --wait --wait-timeout 240 \

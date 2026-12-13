@@ -74,6 +74,7 @@ func TestLoadPublicURL(t *testing.T) {
 		"https://localhost:8443",
 		"http://localhost:8080",
 		"http://127.0.0.1:8080",
+		"http://holler.localhost:8088",
 	} {
 		env := validEnv(t)
 		env["HOLLER_PUBLIC_URL"] = ok
@@ -95,6 +96,8 @@ func TestLoadRefused(t *testing.T) {
 	}{
 		{"missing public URL", "HOLLER_PUBLIC_URL", ""},
 		{"plain http public URL", "HOLLER_PUBLIC_URL", "http://holler.example.com"},
+		{"plain http public URL that only starts with localhost", "HOLLER_PUBLIC_URL", "http://localhost.example.com"},
+		{"plain http public URL that only ends in localhost", "HOLLER_PUBLIC_URL", "http://notlocalhost:8080"},
 		{"public URL with a path", "HOLLER_PUBLIC_URL", "https://example.com/holler"},
 		{"public URL with a trailing slash", "HOLLER_PUBLIC_URL", "https://example.com/"},
 		{"public URL with the default https port", "HOLLER_PUBLIC_URL", "https://example.com:443"},
@@ -218,6 +221,14 @@ func TestLoadOIDC(t *testing.T) {
 	env["OIDC_ISSUER_URL"] = "http://localhost:1411"
 	if _, err := Load(getenv(env)); err != nil {
 		t.Errorf("localhost issuer: %v", err)
+	}
+	env["OIDC_ISSUER_URL"] = "http://auth.localhost:8088"
+	if _, err := Load(getenv(env)); err != nil {
+		t.Errorf("*.localhost issuer: %v", err)
+	}
+	env["OIDC_ISSUER_URL"] = "http://auth.localhost.example.com"
+	if _, err := Load(getenv(env)); err == nil {
+		t.Error("plain http issuer outside localhost was accepted")
 	}
 
 	env["OIDC_ISSUER_URL"] = "https://auth.localhost:8443"

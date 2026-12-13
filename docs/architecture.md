@@ -351,7 +351,7 @@ Holler/
 
 You open the Go server's address, `http://localhost:8080`, so dev uses the same
 single origin as production. `HOLLER_PUBLIC_URL` in `.env` is the full stack's address
-(`https://localhost:8443` behind Caddy, from `just up`); `just dev` overrides it, and
+(`http://localhost:8088` behind Caddy, from `just up`); `just dev` overrides it, and
 `compose.dev.yml` points Centrifugo at the dev address instead.
 The containers in dev publish ports on `localhost` only, through `compose.dev.yml`.
 `docker-compose.yml` on its own publishes nothing but Caddy's port, so it can be
@@ -360,9 +360,21 @@ scaled.
 Run `just keys` once first: it writes `.env` with fresh keys and won't overwrite an
 existing one.
 
-**Pocket ID setup.** Pocket ID runs behind Caddy at `https://auth.localhost:8443`
-(`POCKET_ID_URL`): `*.localhost` names reach your own machine without DNS, and Caddy
-gives them certificates from its local CA. holler reaches the same Pocket ID inside
+**Plain HTTP locally.** `just keys` sets the full stack up on plain HTTP: Holler at
+`http://localhost:8088` and Pocket ID at `http://auth.localhost:8088`
+(`HOLLER_SITE_ADDRESS` and `POCKET_ID_SITE_ADDRESS` start with `http://`).
+`*.localhost` names reach your own machine without DNS, and browsers treat
+`localhost` and `*.localhost` as secure, so the microphone, Web Crypto and passkeys
+work with no certificate. holler accepts plain HTTP for these names only.
+
+Don't use Caddy's local certificates to get HTTPS locally by trusting its root
+certificate: anyone with its private key, which sits in the `caddy-data` volume, could
+then impersonate any website to that machine. The test stacks (`just e2e`,
+`just test-edge`) do use HTTPS, with Caddy's local certificate, and trust it only
+inside the tests.
+
+**Pocket ID setup.** Pocket ID runs behind Caddy at `http://auth.localhost:8088`
+(`POCKET_ID_URL`). holler reaches the same Pocket ID inside
 Docker at `OIDC_INTERNAL_URL` (`http://pocket-id:1411`), while checking tokens against
 the public issuer URL.
 
@@ -379,9 +391,7 @@ and production never sets that key.
 
 The test accounts have no passkeys. `just login admin` (or `user`) prints a one-time
 sign-in link that lasts an hour. Open it, choose Sign in, skip or add a passkey, then
-use Sign in on Holler. Run `just local-ca` once and trust the certificate it exports,
-so browsers show no warning on `https://auth.localhost:8443`; they may refuse passkeys
-on a page with one.
+use Sign in on Holler.
 
 `just dev` has no Caddy, so there Pocket ID is at `http://localhost:1411` and holler
 uses that as the issuer. Both share Pocket ID's data, so the same accounts and client
@@ -433,7 +443,10 @@ Centrifugo permission tests, resilience tests and load tests, are in
 ## Deployment (demo)
 
 `docker compose up` on any small Linux host runs the whole system: the `caddy`,
-`holler`, `centrifugo`, `redis` and `pocket-id` containers. Caddy provides HTTPS, or
+`holler`, `centrifugo`, `redis` and `pocket-id` containers. Set `HOLLER_SITE_ADDRESS`
+and `POCKET_ID_SITE_ADDRESS` to real hostnames (no `http://`): Caddy then gets them
+certificates and serves HTTPS. holler refuses a plain HTTP public URL anywhere but
+`localhost`. Caddy provides HTTPS, or
 Tailscale Funnel can sit in front of it. Pocket ID's data volume holds its users and
 passkeys, so it needs backing up.
 
@@ -461,12 +474,13 @@ Configuration is through environment variables:
 | `OIDC_INTERNAL_URL`   | holler      | Optional: where holler reaches the provider when the issuer URL only works from outside Docker, such as `http://pocket-id:1411`. Only the connection changes; tokens are still checked against `OIDC_ISSUER_URL` |
 | `HOLLER_CENTRIFUGO_API_KEY` | holler, Centrifugo | Key for Centrifugo's server API: at least 32 characters (`just keys` makes 32 random bytes, base64url) |
 | `HOLLER_CENTRIFUGO_API_URL` | holler | Centrifugo's server API, on its internal port: `http://centrifugo:9000` in `docker-compose.yml`, `http://127.0.0.1:9000` in dev |
-| `POCKET_ID_URL`       | Pocket ID   | Pocket ID's public address (`https://auth.localhost:8443` locally) |
-| `POCKET_ID_SITE_ADDRESS` | Caddy    | The hostname Caddy serves Pocket ID on (default `auth.localhost`) |
+| `POCKET_ID_URL`       | Pocket ID   | Pocket ID's public address (`http://auth.localhost:8088` locally) |
+| `POCKET_ID_SITE_ADDRESS` | Caddy    | The hostname Caddy serves Pocket ID on: `http://auth.localhost` locally, a real hostname (HTTPS) when deployed |
 | `POCKET_ID_ENCRYPTION_KEY` | Pocket ID | Encrypts Pocket ID's stored data            |
 | `POCKET_ID_STATIC_API_KEY` | Pocket ID | Local testing only: a full admin key for Pocket ID's API, which seeding uses to create test accounts. Never set it in production |
-| `HOLLER_SITE_ADDRESS` | Caddy       | The public hostname Caddy serves and gets a certificate for |
+| `HOLLER_SITE_ADDRESS` | Caddy       | The public hostname Caddy serves and gets a certificate for. Starting with `http://` (locally, `http://localhost`) it's served on plain HTTP instead |
 | `HOLLER_HTTPS_PORT`   | Caddy       | Host port for HTTPS (default `8443`)            |
+| `HOLLER_HTTP_PORT`    | Caddy       | Host port for HTTP (default `8088`)             |
 | `HOLLER_DEV`          | holler      | `true` turns on dev mode; `just dev` sets it    |
 | `HOLLER_BEHIND_PROXY` | holler      | `true` when only the edge proxy can reach holler: the client IP comes from `X-Forwarded-For`. `docker-compose.yml` sets it |
 | `HOLLER_LOG_CLIENT_IP` | holler     | `true` adds the client IP to request logs. Off by default: an IP is personal data |

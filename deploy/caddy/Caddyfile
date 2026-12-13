@@ -1,7 +1,9 @@
 # Edge proxy: one origin for the app and its WebSockets, load balanced across
 # every copy of holler and Centrifugo (docs/architecture.md, "Edge proxy").
-# HOLLER_SITE_ADDRESS is the public hostname; "localhost" gets a certificate
-# from Caddy's local CA.
+# HOLLER_SITE_ADDRESS is the public hostname, which gets HTTPS. Locally,
+# `just keys` sets http://localhost instead: browsers treat localhost as secure
+# over plain HTTP, so there's no certificate to trust. A bare "localhost" gets
+# one from Caddy's local CA, which browsers warn about (the tests use it).
 #
 # Client IP: Caddy trusts no proxy in front of it, so it ignores any
 # X-Forwarded-For a client sends and sets the header to the address it saw.
@@ -24,8 +26,8 @@
 
 # Pocket ID, the sign-in provider, on its own hostname: passkeys are tied to
 # it, and browsers and holler must both reach it at the same issuer URL.
-# Locally that's https://auth.localhost:<port>; *.localhost names reach this
-# machine without DNS, and Caddy gives them certificates from its local CA.
+# Locally that's http://auth.localhost:<port>: *.localhost names reach this
+# machine without DNS, and browsers treat them as secure, like localhost.
 # holler reaches Pocket ID directly instead (OIDC_INTERNAL_URL).
 {$POCKET_ID_SITE_ADDRESS} {
 	reverse_proxy pocket-id:1411 {

@@ -90,20 +90,12 @@ build:
 up *args: _require-env _pocket-id-key
     docker compose up -d --build --wait {{args}}
     scripts/seed-pocket-id.sh seed "$POCKET_ID_URL"
-    @echo "Holler is up: open https://${HOLLER_SITE_ADDRESS:-localhost}:${HOLLER_HTTPS_PORT:-8443} (run \`just local-ca\` once to trust its certificate)"
+    @echo "Holler is up: open $HOLLER_PUBLIC_URL (sign in with a link from \`just login admin\`)"
 
 # Test accounts come from `just up` or `just dev`. The link works once, for an hour.
 # Print a one-time sign-in link for a Pocket ID test account (admin or user)
 login user="admin":
     docker compose exec pocket-id /app/pocket-id one-time-access-token {{user}} 2>/dev/null
-
-# Export Caddy's local root certificate, for https://localhost and
-# https://auth.localhost. Trust it once: browsers may refuse passkeys on a page
-# with a certificate warning.
-local-ca:
-    docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt local-ca.crt
-    @echo "Wrote local-ca.crt. On macOS, trust it with:"
-    @echo "  sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain local-ca.crt"
 
 # Edit docs/diagrams/architecture.excalidraw in Excalidraw (or its VS Code extension).
 # Render the README's architecture diagram as SVG (needs the Excalidraw CLI)

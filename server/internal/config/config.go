@@ -165,9 +165,12 @@ func publicURL(v string) (*url.URL, error) {
 // Origin returns the public URL as a browser's Origin header gives it.
 func (c Config) Origin() string { return c.PublicURL.Scheme + "://" + c.PublicURL.Host }
 
-// IsLoopbackHost reports whether host is localhost or a loopback address.
+// IsLoopbackHost reports whether host is localhost, a name under .localhost
+// (such as auth.localhost), or a loopback address. Those names always mean
+// this machine (RFC 6761), and browsers treat them as secure over plain http.
 func IsLoopbackHost(host string) bool {
-	if host == "localhost" {
+	host = strings.ToLower(host)
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)

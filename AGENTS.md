@@ -51,7 +51,6 @@ docs/       design docs
 | Edge proxy tests: whole stack, two copies of each (Docker) | `just test-edge` (`EDGE_LONG=1` adds a 10-minute test; stop with `just test-edge-down`) |
 | gofmt and go vet | `just lint` |
 | Image pins | `just check-images` |
-| Export Caddy's local certificate to trust (for passkeys at `https://auth.localhost:8443`) | `just local-ca` |
 | Whole system in Docker, waits for healthy; locally, seeds Pocket ID test accounts | `just up` (add `--scale holler=2 --scale centrifugo=2`) |
 | One-time sign-in link for a test account (`admin`, `user`) | `just login admin` |
 | Render the README's architecture diagram from `docs/diagrams/architecture.excalidraw` (edit it in Excalidraw or its VS Code extension; needs the Excalidraw CLI) | `just diagram` |

@@ -25,6 +25,10 @@ set -a
 set +a
 # Its own port, so it can run next to `just up`.
 export HOLLER_HTTPS_PORT=${EDGE_HTTPS_PORT:-18443}
+# HTTPS with Caddy's local certificate, whatever .env chose.
+export HOLLER_HTTP_PORT=${EDGE_HTTP_PORT:-18088}
+export HOLLER_SITE_ADDRESS=localhost
+export POCKET_ID_SITE_ADDRESS=auth.localhost
 
 "${compose[@]}" up -d --build --wait --wait-timeout 240 \
 	--scale holler=2 --scale centrifugo=2 caddy
