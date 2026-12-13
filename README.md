@@ -10,6 +10,8 @@ The name is Appalachian for a small valley, and for calling out so everyone can 
 
 ## How it works (planned)
 
+![Holler's architecture: the host's and viewers' browsers reach the Holler stack through Caddy, which balances them across copies of holler (app and API) and Centrifugo (WebSockets, backed by Redis). holler and Centrifugo scale out by adding copies. Two external providers sit beside holler: the OIDC provider that signs hosts in (Pocket ID in the demo), and the browser speech service the host's browser sends audio to.](docs/diagrams/architecture.svg)
+
 1. **Host signs in and starts a session.** The host's device captures audio from its
    own microphone and transcribes it. v1 uses the browser's own speech recognition
    (Chrome and Safari), or placeholder text for demos.
@@ -52,5 +54,3 @@ Not accepting outside contributions yet. Issues and ideas are welcome.
 Holler is open source under the [GNU Affero General Public License v3.0](LICENSE)
 (`AGPL-3.0-only`). You can run, study, change and share it. If you run a changed
 version as a service for others, you must offer them its source code.
-
-The code is open; the hosted Holler service is how the project is funded.

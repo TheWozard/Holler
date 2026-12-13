@@ -105,6 +105,11 @@ local-ca:
     @echo "Wrote local-ca.crt. On macOS, trust it with:"
     @echo "  sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain local-ca.crt"
 
+# Edit docs/diagrams/architecture.excalidraw in Excalidraw (or its VS Code extension).
+# Render the README's architecture diagram as SVG (needs the Excalidraw CLI)
+diagram:
+    excalidraw render docs/diagrams/architecture.excalidraw --out docs/diagrams/architecture.svg --theme dark
+
 # Stop the whole system
 down:
     docker compose down
