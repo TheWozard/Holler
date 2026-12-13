@@ -14,4 +14,10 @@ export interface TranscriptionProvider {
   stop(): void;
   /** Set by the host. */
   onResult: (r: ProviderResult) => void;
+  /**
+   * Set by the host. Called when the provider has stopped and won't recover by
+   * itself, such as when the microphone is blocked. The message is shown to
+   * the host as is. start() may be called again to retry.
+   */
+  onError?: (message: string) => void;
 }

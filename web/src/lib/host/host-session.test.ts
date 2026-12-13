@@ -8,10 +8,18 @@ import { HostSession } from "./host-session.svelte";
 /** A provider the test drives by hand. */
 class ManualProvider implements TranscriptionProvider {
   onResult: (r: ProviderResult) => void = () => {};
+  onError?: (message: string) => void;
   running = false;
+  starts = 0;
   #text = "";
   start(): void {
     this.running = true;
+    this.starts++;
+  }
+  /** Stops with an error, as when the microphone is blocked. */
+  fail(message: string): void {
+    this.stop();
+    this.onError?.(message);
   }
   stop(): void {
     if (!this.running) return;
@@ -176,6 +184,33 @@ describe("ViewerSession links", () => {
     await v.open(path, hash);
     expect(v.phase).toBe("incomplete");
     expect(join).not.toHaveBeenCalled();
+  });
+
+  it("shows a provider error, keeps the session live, and can retry", async () => {
+    const s = setup();
+    await s.host.start();
+    const v = await s.join(s.viewer());
+    s.provider.say("before");
+    s.provider.fail("Holler can't use the microphone.");
+    expect(s.host.providerError).toBe("Holler can't use the microphone.");
+    expect(s.host.status).toBe("live");
+    await vi.waitFor(() => expect(v.segments.map((x) => [x.text, x.final])).toEqual([["before", true]]));
+
+    s.host.retryProvider();
+    expect(s.host.providerError).toBeNull();
+    expect(s.provider.starts).toBe(2);
+    s.provider.say("after", true);
+    await vi.waitFor(() => expect(texts(v)).toEqual(["before", "after"]));
+  });
+
+  it("ignores provider errors once the session has ended", async () => {
+    const s = setup();
+    await s.host.start();
+    await s.host.end();
+    s.provider.onError?.("late");
+    expect(s.host.providerError).toBeNull();
+    s.host.retryProvider();
+    expect(s.provider.starts).toBe(1);
   });
 
   it("reports the wrong key as incomplete once a message fails to open", async () => {

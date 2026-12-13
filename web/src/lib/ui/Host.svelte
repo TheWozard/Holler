@@ -3,6 +3,7 @@
   import { onMount } from "svelte";
   import { HostSession } from "../host/host-session.svelte";
   import { LoremProvider } from "../provider/lorem/lorem";
+  import { WebSpeechProvider, webSpeechAvailable } from "../provider/webspeech/webspeech";
   import { CentrifugoHostTransport } from "../transport/centrifugo";
   import ConnectionBadge from "./ConnectionBadge.svelte";
   import Transcript from "./Transcript.svelte";
@@ -19,6 +20,9 @@
   let host = $state<HostSession | null>(null);
   let qr = $state<string | null>(null);
   let copied = $state(false);
+  const speechAvailable = webSpeechAvailable();
+  /** Where the transcript comes from: the browser's speech recognition, or demo text. */
+  let source = $state<"speech" | "demo">(speechAvailable ? "speech" : "demo");
 
   onMount(async () => {
     try {
@@ -34,7 +38,7 @@
     e.preventDefault();
     const h = new HostSession({
       transport: new CentrifugoHostTransport(),
-      provider: new LoremProvider(),
+      provider: source === "speech" ? new WebSpeechProvider() : new LoremProvider(),
       origin: location.origin,
       language: navigator.language || "en-US",
     });
@@ -105,6 +109,21 @@
             bind:value={title}
           />
         </label>
+        <label class="floating-label">
+          <span>Transcription</span>
+          <select class="select w-full" name="source" aria-label="Transcription" bind:value={source}>
+            <option value="speech" disabled={!speechAvailable}>
+              Browser speech recognition{speechAvailable ? "" : " (not in this browser)"}
+            </option>
+            <option value="demo">Demo text</option>
+          </select>
+        </label>
+        {#if source === "speech"}
+          <p class="text-sm opacity-70">
+            Your browser's speech service hears the audio: Google's in Chrome, Apple's in Safari.
+            Holler's servers only see encrypted text.
+          </p>
+        {/if}
         <div class="card-actions">
           <button class="btn btn-primary" type="submit">Start</button>
         </div>
@@ -124,6 +143,12 @@
         <button class="btn btn-sm" onclick={reset}>Start another</button>
       </div>
     {:else}
+      {#if host.providerError}
+        <div role="alert" class="alert alert-warning" data-testid="provider-error">
+          <span>{host.providerError}</span>
+          <button class="btn btn-sm" onclick={() => host?.retryProvider()}>Try again</button>
+        </div>
+      {/if}
       <div class="card bg-base-200">
         <div class="card-body items-center gap-4">
           {#if qr}

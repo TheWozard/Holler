@@ -8,8 +8,8 @@ in [architecture.md](architecture.md) and [data-model.md](data-model.md).
 ## Goal
 
 A working demo of the core idea: a signed-in host starts a session, viewers scan a QR
-code and read the transcript live on their phones. Transcription is the
-`LoremProvider` stub.
+code and read the transcript live on their phones. Transcription is the browser's own
+speech recognition, or the `LoremProvider` stub for demos and tests.
 
 The **front end is as simple as it can be**. Most of the work goes into a backend that
 is:
@@ -260,6 +260,9 @@ service behind Caddy: `just e2e`)
 - Sign in, start, open the join link in a second browser, and see the text arrive.
 - The viewer shows the title, status changes and the ended state.
 - A link without a key, or with a wrong key, shows "This link is incomplete".
+- With browser speech recognition (a fake recognizer, since headless browsers have
+  no microphone), what the host says reaches the viewer; a blocked microphone shows
+  the host a warning, the session stays live, and Try again starts listening again.
 - A viewer joining mid-session sees the sentence in progress. The host page runs on
   Playwright's fake clock, so nothing new is published after the viewer joins.
 - No plain text in any WebSocket frame or host request, and none in the ciphertext

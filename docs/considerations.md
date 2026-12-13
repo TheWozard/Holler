@@ -322,9 +322,10 @@ avoid it.
 **Why:** Go gives one static binary and matches our other projects. The server never
 touches transcript messages, so nothing is written twice.
 
-### Real transcription provider in v1 — Deferred (fast follow 2)
-**Pros:** Real speech from the start.
-**Cons:** Picking a provider, managing API keys and handling microphone permissions
-would slow down the rest of the build.
-**Why:** `LoremProvider` stands in so the rest can be built first. The real provider
-is a separate step.
+### Managed transcription service in v1 — Deferred (fast follow 2)
+**Pros:** Accurate speech to text in every browser, from the start.
+**Cons:** Picking a service, managing API keys and paying for audio minutes would slow
+down the rest of the build.
+**Why:** Browser speech recognition gives real speech for free in Chrome and Safari,
+with nothing on the server, and `LoremProvider` covers demos and tests. A managed
+service is a separate step.

@@ -25,14 +25,18 @@ database to holler. It has to be shared by every holler instance (Postgres, not
 SQLite). It's also why the user ID is `iss` + `sub` from v1: licenses will be tied to
 user IDs.
 
-## 2. Real transcription provider
+## 2. Managed transcription service
 
-**What:** Replace `LoremProvider` with a real streaming speech-to-text provider that
-uses the host's microphone. The provider's API key stays on the server. The browser
-gets short-lived tokens from holler, or holler proxies the audio.
-**Why:** It's the product. The stub only exists so everything else could be built
-first. The provider hears the audio and returns the text, so it sees the transcript
-even though our relay can't. Which provider we pick matters for privacy.
+**What:** Offer a managed streaming speech-to-text service as a provider, next to the
+browser's own speech recognition (already in v1) and demo text. It uses the host's
+microphone. The service's API key stays on the server. The browser gets short-lived
+tokens from holler, or holler proxies the audio.
+**Why:** Browser speech recognition is free but only works in Chrome and Safari, gives
+no control over accuracy, and sends the audio wherever the browser chooses. A managed
+service works in every browser, is usually more accurate in noisy rooms, and lets us
+choose who hears the audio. The service hears the audio and returns the text, so it
+sees the transcript even though our relay can't. Which service we pick matters for
+privacy.
 
 ## 3. Usage limits and abuse protection
 

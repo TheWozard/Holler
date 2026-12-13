@@ -24,11 +24,20 @@ async function signedIn(browser: Browser, baseURL: string): Promise<BrowserConte
   return ctx;
 }
 
-/** Starts a session on the host page and returns the join link. */
-async function start(page: Page, title = "", beforeStart?: () => Promise<void>): Promise<string> {
+/**
+ * Starts a session on the host page and returns the join link. The transcript
+ * is demo text unless `source` says otherwise.
+ */
+async function start(
+  page: Page,
+  title = "",
+  beforeStart?: () => Promise<void>,
+  source: "demo" | "speech" = "demo",
+): Promise<string> {
   await page.goto("/");
   await beforeStart?.();
   if (title) await page.getByLabel("Title (optional)").fill(title);
+  await page.getByLabel("Transcription").selectOption(source);
   await page.getByRole("button", { name: "Start" }).click();
   const link = page.getByTestId("join-link");
   await expect(link).toHaveValue(SESSION_ID);
@@ -36,6 +45,67 @@ async function start(page: Page, title = "", beforeStart?: () => Promise<void>):
 }
 
 const transcript = (page: Page) => page.getByTestId("transcript").locator("p");
+
+/**
+ * Replaces the browser's speech recognition with a fake the test drives
+ * through window.fakeSpeech: say(text, final) and fail(error). Headless
+ * browsers have no microphone.
+ */
+function installFakeSpeech(): void {
+  type Handler<E> = ((e: E) => void) | null;
+  class FakeRecognition {
+    lang = "";
+    continuous = false;
+    interimResults = false;
+    onresult: Handler<unknown> = null;
+    onerror: Handler<{ error: string }> = null;
+    onend: (() => void) | null = null;
+    results: (ArrayLike<{ transcript: string }> & { isFinal: boolean })[] = [];
+    start() {
+      speech.current = this;
+      speech.starts++;
+    }
+    abort() {
+      this.onend?.();
+    }
+  }
+  const speech = {
+    current: null as FakeRecognition | null,
+    starts: 0,
+    say(text: string, final: boolean) {
+      const rec = speech.current!;
+      const open = rec.results.findIndex((r) => !r.isFinal);
+      const result = Object.assign([{ transcript: text }], { isFinal: final });
+      if (open === -1) rec.results.push(result);
+      else rec.results[open] = result;
+      rec.onresult?.({ results: rec.results });
+    },
+    fail(error: string) {
+      const rec = speech.current!;
+      speech.current = null;
+      rec.onerror?.({ error });
+      rec.onend?.();
+    },
+  };
+  Object.assign(globalThis, {
+    SpeechRecognition: FakeRecognition,
+    webkitSpeechRecognition: FakeRecognition,
+    fakeSpeech: speech,
+  });
+}
+
+interface FakeSpeech {
+  starts: number;
+  say(text: string, final: boolean): void;
+  fail(error: string): void;
+}
+const fakeSpeech = (page: Page) => ({
+  say: (text: string, final = false) =>
+    page.evaluate(([t, f]) => (globalThis as unknown as { fakeSpeech: FakeSpeech }).fakeSpeech.say(t, f), [text, final] as const),
+  fail: (error: string) =>
+    page.evaluate((e) => (globalThis as unknown as { fakeSpeech: FakeSpeech }).fakeSpeech.fail(e), error),
+  starts: () => page.evaluate(() => (globalThis as unknown as { fakeSpeech: FakeSpeech }).fakeSpeech.starts),
+});
 
 test.describe("Holler", () => {
   let host: BrowserContext;
@@ -180,6 +250,33 @@ test.describe("Holler", () => {
     // The key never leaves the browser.
     const key = joinUrl.split("#")[1]!;
     for (const w of wire) expect(w).not.toContain(key);
+    await viewer.close();
+  });
+
+  test("with speech recognition, what the host says reaches the viewer", async ({ browser }) => {
+    await hostPage.addInitScript(installFakeSpeech);
+    const joinUrl = await start(hostPage, "", undefined, "speech");
+    const viewer = await browser.newContext();
+    const page = await viewer.newPage();
+    await page.goto(joinUrl);
+    await expect(page.getByTestId("connection")).toHaveAttribute("data-state", "connected");
+
+    const speech = fakeSpeech(hostPage);
+    await speech.say("hello every");
+    await expect(transcript(page).first()).toHaveText("hello every");
+    await speech.say("Hello everyone.", true);
+    await expect(transcript(page).first()).toHaveText("Hello everyone.");
+    await expect(transcript(page).first()).toHaveAttribute("data-final", "true");
+
+    // A blocked microphone is shown to the host; the session stays live.
+    await speech.fail("not-allowed");
+    await expect(hostPage.getByTestId("provider-error")).toContainText("microphone");
+    await expect(page.getByTestId("status")).toHaveText("Live");
+    await hostPage.getByRole("button", { name: "Try again" }).click();
+    await expect(hostPage.getByTestId("provider-error")).toHaveCount(0);
+    expect(await speech.starts()).toBe(2);
+    await speech.say("Still here.", true);
+    await expect(transcript(page)).toHaveText(["Hello everyone.", "Still here."]);
     await viewer.close();
   });
 

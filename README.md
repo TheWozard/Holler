@@ -11,8 +11,8 @@ The name is Appalachian for a small valley, and for calling out so everyone can 
 ## How it works (planned)
 
 1. **Host signs in and starts a session.** The host's device captures audio from its
-   own microphone and streams it to a transcription provider. The v1 demo uses a stub
-   that produces placeholder text instead.
+   own microphone and transcribes it. v1 uses the browser's own speech recognition
+   (Chrome and Safari), or placeholder text for demos.
 2. **Host shares a QR code.** It holds the join link,
    `https://<holler-host>/j/<id>#<key>`. The key is made on the host's device, and
    browsers never send the part after `#` to a server.

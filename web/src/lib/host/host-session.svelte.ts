@@ -39,6 +39,8 @@ export class HostSession {
   segments = $state<Segment[]>([]);
   joinUrl = $state<string | null>(null);
   error = $state<string | null>(null);
+  /** Set when the provider has stopped while the session is live, such as when the microphone is blocked. */
+  providerError = $state<string | null>(null);
 
   readonly #opts: HostSessionOptions;
   readonly #now: () => number;
@@ -98,14 +100,25 @@ export class HostSession {
       this.#show(segment);
       merger.push(segment);
     };
+    provider.onError = (message) => {
+      if (this.status === "live") this.providerError = message;
+    };
     provider.start(null, this.#opts.language);
     this.#republish = setInterval(() => this.#sendSession(), this.#opts.republishMs ?? 30 * 60_000);
+  }
+
+  /** Starts the provider again after it reported an error. */
+  retryProvider(): void {
+    if (this.status !== "live" || this.providerError === null) return;
+    this.providerError = null;
+    this.#opts.provider.start(null, this.#opts.language);
   }
 
   /** Sends what's left, then "ended" as the last message, then closes. */
   async end(): Promise<void> {
     if (this.status !== "live") return;
     this.status = "ending";
+    this.providerError = null;
     this.#opts.provider.stop();
     this.#merger?.flush();
     this.#stopTimers();

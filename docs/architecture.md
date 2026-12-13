@@ -11,7 +11,7 @@ message formats are in [data-model.md](data-model.md).
           phone / laptop (host)                     phones (viewers)
         ┌────────────────────────┐              ┌──────────────────────┐
         │ Holler PWA — host view │              │ Holler PWA — viewer  │
-        │  LoremProvider (stub)  │              │  view (/j/<id>)      │
+        │  speech recognition    │              │  view (/j/<id>)      │
         └───────────┬────────────┘              └──────────┬───────────┘
    HTTPS: create session,                                  │ WebSocket: subscribe
    publish, viewer count                                   │
@@ -72,7 +72,8 @@ web/src/
     transport/     HostTransport, ViewerTransport interfaces
       centrifugo/  the demo adapters
     provider/      TranscriptionProvider interface
-      lorem/       LoremProvider stub
+      lorem/       LoremProvider stub (demo text)
+      webspeech/   WebSpeechProvider: the browser's speech recognition
     transcript/    segment store: apply updates, merge to one publish per 250 ms
   routes/
     host/          host UI
@@ -297,7 +298,9 @@ Browser features the app relies on:
 - **Web Crypto** (`crypto.subtle`) for end-to-end encryption. Browsers only offer it on
   HTTPS or `localhost`.
 - **Screen Wake Lock**, so the host's screen doesn't sleep mid-session.
-- **`getUserMedia`** for the microphone, once a real provider replaces the stub.
+- **Web Speech API** (`SpeechRecognition`) for the browser's own speech recognition,
+  which asks for the microphone itself. Chrome and Safari only; elsewhere hosts get
+  demo text.
 
 The demo uses none of these: WebRTC, STUN or TURN. holler has no database (Pocket ID
 keeps its own users in SQLite).
@@ -407,7 +410,7 @@ same in either setup.
 
 | What                                   | Tool                          |
 |----------------------------------------|-------------------------------|
-| Segment store, merging updates, LoremProvider | Vitest                 |
+| Segment store, merging updates, LoremProvider, WebSpeechProvider (with a fake recognizer) | Vitest |
 | Encryption: messages round-trip; wrong key, tampered message or other session ID fail | Vitest |
 | Svelte and TypeScript types            | `svelte-check`, `tsc`         |
 | Go handlers, host secret checks, what holler passes to Centrifugo | `go test` |
@@ -511,7 +514,8 @@ provider with open sign-up.
 ## Open
 
 - Where the demo is hosted.
-- Which real transcription provider replaces `LoremProvider`, and whether it runs in
-  the browser or needs a server-side proxy to keep its API key secret. If it needs a
+- Which managed transcription service to offer next to browser speech recognition,
+  and whether it runs in the browser or needs a server-side proxy to keep its API key
+  secret. If it needs a
   proxy, that becomes a new endpoint in the Go server. See
   [fast-follow.md](fast-follow.md) section 2.

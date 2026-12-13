@@ -109,16 +109,18 @@ joiners are planned for later ([fast-follow.md](fast-follow.md) sections 4 and 5
 
 ---
 
-## 3. Transcription provider (stubbed for now)
+## 3. Transcription provider
 
-The host talks to the provider through one interface, so the stub can later be
-replaced by a real provider without changing anything else.
+The host talks to the provider through one interface, so providers can be swapped
+without changing anything else. The host picks one when starting a session: the
+browser's own speech recognition, or demo text.
 
 ```ts
 interface TranscriptionProvider {
   start(audio: MediaStream | null, language: string): void;
   stop(): void;
   onResult: (r: ProviderResult) => void;   // set by the host
+  onError?: (message: string) => void;     // set by the host: stopped, won't recover by itself
 }
 
 interface ProviderResult {
@@ -132,6 +134,29 @@ interface ProviderResult {
 The host turns each `ProviderResult` into a segment update: a non-final result revises
 the open segment (or opens a new one), and a final result closes it.
 
+If the provider reports an error, such as a blocked microphone, the session stays
+live: viewers keep what they have, and the host sees the message with a Try again
+button that starts the provider again.
+
+**`WebSpeechProvider`.** The browser's speech recognition (the Web Speech API), on
+the host's device. It's free and needs nothing from holler, but the browser decides
+who hears the audio: Chrome sends it to Google's speech service and Safari to
+Apple's. Firefox doesn't support it, so there the host can only pick demo text.
+
+- It runs continuous recognition with interim results in the session's language.
+  Interim results become the open utterance, joined if the browser splits them, and
+  each final result is emitted once.
+- The API gives no audio times, so `startMs` and `endMs` are measured on the host's
+  clock from when the provider started.
+- Browsers end a recognition run after a silence or a while. The provider closes
+  the open utterance as final and starts a new run. If runs keep stopping at once
+  without hearing anything (no network, say), it backs off from 250 ms, doubling,
+  and reports an error after six in a row.
+- A blocked microphone, a missing one, or an unsupported language stops it and is
+  reported as an error.
+- When stopped, it emits the utterance in progress as final and ignores anything
+  the browser sends later.
+
 **Stub: `LoremProvider`.** It ignores the audio and produces lorem ipsum on a fixed
 interval, acting like a real provider:
 
@@ -141,7 +166,8 @@ interval, acting like a real provider:
 - It doesn't use the microphone, so the stub works without a microphone permission.
 
 The timings are settings, so the stub can also be used to load-test with fast updates.
-A real provider comes after the demo ([fast-follow.md](fast-follow.md) section 2).
+A managed transcription service comes after the demo ([fast-follow.md](fast-follow.md)
+section 2).
 
 ---
 
@@ -218,7 +244,8 @@ What it doesn't protect:
 - **Metadata stays visible** to the relay: the session ID, when messages are sent and
   how big they are, connection addresses, and the number of viewers.
 - **The transcription provider** hears the audio and returns the text, so it sees the
-  transcript. Encryption covers what happens after the host's device.
+  transcript. With browser speech recognition, that's the browser's speech service
+  (Google's in Chrome, Apple's in Safari). Encryption covers what happens after the host's device.
 - **Code served by holler.** Whoever runs holler could serve a changed app that leaks
   the key. That's the limit of encryption in any web app: it protects against the relay,
   the backend and logs, not against the operator of the server the app comes from.
@@ -446,10 +473,11 @@ Nothing is saved to disk in v1. If the host reloads the page, the session ends
    host; viewers read from Centrifugo directly.
 7. **JSON, not binary.** Easy to debug. Messages are small. The encrypted part is a
    base64url string inside the JSON.
-8. **Transcription is a stub** (`LoremProvider`) behind `TranscriptionProvider`. The
-   real provider is a separate step.
+8. **Transcription runs on the host's device** behind `TranscriptionProvider`: the
+   browser's speech recognition, or the `LoremProvider` stub for demos and tests. A
+   managed service is a separate step.
 
-Still open: which transcription provider, and where the demo is hosted.
+Still open: which managed transcription service, and where the demo is hosted.
 
 Planned right after the demo, including transcript export, viewer access control and
 translation: see [fast-follow.md](fast-follow.md). Viewers already ignore fields they
