@@ -13,11 +13,14 @@ default:
 keys:
     scripts/keys.sh .env
 
+# Seeding may write Holler's client to .env, so holler's line reloads it.
 # Run Redis, Centrifugo, Pocket ID, holler (dev mode) and Vite; open http://localhost:8080
-dev: _require-env
+dev: _require-env _pocket-id-key
     HOLLER_DEV_PUBLIC_URL={{dev_url}} {{dev_compose}} up -d --wait redis centrifugo pocket-id
-    @echo "Holler dev is starting: open {{dev_url}}"
-    trap 'kill 0' EXIT; \
+    COMPOSE="{{dev_compose}}" scripts/seed-pocket-id.sh seed http://localhost:1411
+    @echo "Holler dev is starting: open {{dev_url}} (sign in with a link from \`just login admin\`)"
+    set -a; . ./.env; set +a; \
+      trap 'kill 0' EXIT; \
       (cd web && npm run dev) & \
       (cd server && HOLLER_DEV=true HOLLER_PUBLIC_URL={{dev_url}} HOLLER_ADDR=127.0.0.1:8080 \
         HOLLER_CENTRIFUGO_API_URL=http://127.0.0.1:9000 \
@@ -82,10 +85,17 @@ build:
     cp -R web/dist/. server/internal/web/dist/
     cd server && CGO_ENABLED=0 go build -trimpath -o ../bin/holler .
 
+# Locally, this also creates test accounts in Pocket ID (see `just login`).
 # Start the whole system as deployed, and wait until every container is healthy
-up *args: _require-env
+up *args: _require-env _pocket-id-key
     docker compose up -d --build --wait {{args}}
+    scripts/seed-pocket-id.sh seed "$POCKET_ID_URL"
     @echo "Holler is up: open https://${HOLLER_SITE_ADDRESS:-localhost}:${HOLLER_HTTPS_PORT:-8443} (run \`just local-ca\` once to trust its certificate)"
+
+# Test accounts come from `just up` or `just dev`. The link works once, for an hour.
+# Print a one-time sign-in link for a Pocket ID test account (admin or user)
+login user="admin":
+    docker compose exec pocket-id /app/pocket-id one-time-access-token {{user}} 2>/dev/null
 
 # Export Caddy's local root certificate, for https://localhost and
 # https://auth.localhost. Trust it once: browsers may refuse passkeys on a page
@@ -110,3 +120,7 @@ e2e-down:
 
 _require-env:
     @test -f .env || { echo "No .env: run \`just keys\` first." >&2; exit 1; }
+
+# Adds the local-only Pocket ID API key to an .env made before it existed.
+_pocket-id-key:
+    @scripts/seed-pocket-id.sh key

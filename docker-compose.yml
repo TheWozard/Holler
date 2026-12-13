@@ -96,6 +96,10 @@ services:
       APP_URL: ${POCKET_ID_URL:?run `just keys` to create .env}
       ENCRYPTION_KEY: ${POCKET_ID_ENCRYPTION_KEY:?run `just keys` to create .env}
       TRUST_PROXY: "true"
+      # Local testing only: lets scripts/seed-pocket-id.sh create test
+      # accounts through Pocket ID's API. Never set it in production: it is a
+      # full admin key.
+      STATIC_API_KEY: ${POCKET_ID_STATIC_API_KEY:-}
     volumes:
       # Users and passkeys. Back this volume up.
       - pocket-id-data:/app/data

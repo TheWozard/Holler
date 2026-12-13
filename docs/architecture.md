@@ -361,22 +361,29 @@ existing one.
 (`POCKET_ID_URL`): `*.localhost` names reach your own machine without DNS, and Caddy
 gives them certificates from its local CA. holler reaches the same Pocket ID inside
 Docker at `OIDC_INTERNAL_URL` (`http://pocket-id:1411`), while checking tokens against
-the public issuer URL. Once:
+the public issuer URL.
 
-1. `just up`, then `just local-ca` and trust the certificate it exports, so browsers
-   show no warning (they may refuse passkeys on a page with one).
-2. At `https://auth.localhost:8443/signup/setup`, create the admin account and its
-   passkey.
-3. Under Clients, add a confidential client named Holler with the callback URLs
-   `https://localhost:8443/auth/callback` (and `http://localhost:8080/auth/callback`
-   for `just dev`). Under its Access tab, allow all users.
-4. Put its client ID and secret into `.env` as `OIDC_CLIENT_ID` and
-   `OIDC_CLIENT_SECRET`, uncomment `OIDC_ISSUER_URL=https://auth.localhost:8443`, and
-   run `just up` again.
+**Test accounts.** `just up` and `just dev` seed Pocket ID for local testing
+(`scripts/seed-pocket-id.sh`). They create two users, `admin` (a Pocket ID admin) and
+`user`. They also create a confidential client `holler` that all users may use, with
+consent skipped, and write it to `.env` as `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID` and
+`OIDC_CLIENT_SECRET`, restarting holler to pick it up. Anything that already exists is
+left alone. If `.env` already names a different client, the client step is skipped
+and yours is used. Seeding goes through Pocket ID's API with
+`POCKET_ID_STATIC_API_KEY`, which `just keys` generates (and `just up` adds to an
+older `.env`). It runs only when Pocket ID is on `localhost` or a `*.localhost` name,
+and production never sets that key.
+
+The test accounts have no passkeys. `just login admin` (or `user`) prints a one-time
+sign-in link that lasts an hour. Open it, choose Sign in, skip or add a passkey, then
+use Sign in on Holler. Run `just local-ca` once and trust the certificate it exports,
+so browsers show no warning on `https://auth.localhost:8443`; they may refuse passkeys
+on a page with one.
 
 `just dev` has no Caddy, so there Pocket ID is at `http://localhost:1411` and holler
-uses that as the issuer. Passkeys are tied to the hostname, so each address needs its
-own passkey on the same account.
+uses that as the issuer. Both share Pocket ID's data, so the same accounts and client
+work in both. Passkeys are tied to the hostname, so each address needs its own
+passkey on the same account.
 
 **Passkeys need a secure origin.** On `localhost` that's automatic. Anywhere else,
 Pocket ID must be on HTTPS, and passkeys are tied to its hostname, so changing the
@@ -454,6 +461,7 @@ Configuration is through environment variables:
 | `POCKET_ID_URL`       | Pocket ID   | Pocket ID's public address (`https://auth.localhost:8443` locally) |
 | `POCKET_ID_SITE_ADDRESS` | Caddy    | The hostname Caddy serves Pocket ID on (default `auth.localhost`) |
 | `POCKET_ID_ENCRYPTION_KEY` | Pocket ID | Encrypts Pocket ID's stored data            |
+| `POCKET_ID_STATIC_API_KEY` | Pocket ID | Local testing only: a full admin key for Pocket ID's API, which seeding uses to create test accounts. Never set it in production |
 | `HOLLER_SITE_ADDRESS` | Caddy       | The public hostname Caddy serves and gets a certificate for |
 | `HOLLER_HTTPS_PORT`   | Caddy       | Host port for HTTPS (default `8443`)            |
 | `HOLLER_DEV`          | holler      | `true` turns on dev mode; `just dev` sets it    |
