@@ -167,8 +167,9 @@ type HostMessage = SessionMessage | SegmentMessage;
 
 When the host publishes:
 
-- **`session`:** at start, on every status change (live, paused, ended), and when
-  the viewer count changes. `ended` is the last message of a session.
+- **`session`:** at start, on every status change (live, paused, ended), when
+  the viewer count changes, and every 30 minutes, because Centrifugo keeps the last
+  message for only 2 hours. `ended` is the last message of a session.
 - **`segment`:** on each segment update. Interim results can come several times per
   second, so the host merges updates to the same segment and publishes at most once
   per 250 ms: an interim update waits up to 250 ms, and later ones replace it. A final

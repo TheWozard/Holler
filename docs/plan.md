@@ -242,15 +242,28 @@ Centrifugo: `just test-edge`)
 
 ### 9. Minimal UI
 
-- The two pages described above.
+- The two pages described above: `web/src/lib/ui/`, over `HostSession` and
+  `ViewerSession` (`web/src/lib/host/`, `web/src/lib/viewer/`), which have Vitest
+  tests against the in-memory transports.
+- Building and reading join links lives in `web/src/lib/crypto/join-link.ts`, since
+  the fragment is the key. The QR code is a PNG data URL (`qrcode`), which the CSP
+  allows.
+- The host sends the session message again every 30 minutes, because Centrifugo
+  keeps the last message for 2 hours.
 
 **Tests** (Playwright, mobile viewport, against Compose with two copies of each
-service)
+service behind Caddy: `just e2e`)
+- The e2e stack has no sign-in provider: the test checks that "Sign in" leads to
+  `/auth/login`, then signs the host in with a cookie from
+  `server/integration/mintlogin`. The OIDC flow is tested by `go test` against a fake
+  provider (step 4); signing in through Pocket ID end to end waits for step 13.
 - Sign in, start, open the join link in a second browser, and see the text arrive.
 - The viewer shows the title, status changes and the ended state.
 - A link without a key, or with a wrong key, shows "This link is incomplete".
-- A viewer joining mid-session sees the sentence in progress.
-- No plain text in any WebSocket frame (the test watches the frames).
+- A viewer joining mid-session sees the sentence in progress. The host page runs on
+  Playwright's fake clock, so nothing new is published after the viewer joins.
+- No plain text in any WebSocket frame or host request, and none in the ciphertext
+  once decoded, and the key never leaves the browser.
 - The QR code decodes to the exact join link.
 
 ### 10. Resilience

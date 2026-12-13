@@ -52,7 +52,7 @@ docs/       design docs
 | gofmt and go vet | `just lint` |
 | Image pins | `just check-images` |
 | Whole system in Docker, waits for healthy | `just up` (add `--scale holler=2 --scale centrifugo=2`) |
-| End-to-end tests | `just e2e` (from plan step 9) |
+| End-to-end tests: Playwright, phone screen, whole stack with two copies of each (Docker) | `just e2e` (stop with `just e2e-down`; needs `cd web && npx playwright install chromium` once) |
 
 Run the tests for the area you changed before saying a task is done.
 

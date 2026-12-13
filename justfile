@@ -89,9 +89,14 @@ up *args: _require-env
 down:
     docker compose down
 
-# End-to-end tests (plan step 9)
-e2e:
-    @echo "No end-to-end tests yet: they arrive in plan step 9." >&2; exit 1
+# End-to-end tests (Playwright, phone screen) against the whole stack with two
+# copies of holler and Centrifugo. Needs `cd web && npx playwright install chromium`.
+e2e *args: _require-env
+    scripts/e2e.sh {{args}}
+
+# Stop the end-to-end test containers
+e2e-down:
+    scripts/e2e.sh --down
 
 _require-env:
     @test -f .env || { echo "No .env: run \`just keys\` first." >&2; exit 1; }

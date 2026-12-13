@@ -390,7 +390,7 @@ same in either setup.
 | Centrifugo's config: who may connect, subscribe, publish and read presence, recovery, two nodes, nothing readable in Redis | `go test -tags integration` against two Centrifugo nodes and Redis in Docker (`just test-centrifugo`) |
 | Transport adapters: the six transport requirements, retries, reconnects, connection state | One contract suite, run by Vitest against the in-memory pair and against two copies of holler and Centrifugo and Redis in Docker (`just test-centrifugo`) |
 | Login flow and the auth check on `/api` | `go test` against a fake OIDC provider (`httptest`) |
-| End to end: host publishes, viewer sees text, and no plain text reaches Centrifugo | Playwright, against `docker compose up` |
+| End to end: host publishes, viewer sees text, and no plain text reaches Centrifugo | Playwright on a phone screen, against the whole stack with two copies of holler and Centrifugo behind Caddy (`just e2e`) |
 | Several servers: the same tests with two holler and two Centrifugo instances, host and viewer on different nodes, and a node restarted mid-session | Playwright, against `docker compose up --scale` |
 
 The transport interfaces make tests easy: an in-memory `HostTransport`/`ViewerTransport`

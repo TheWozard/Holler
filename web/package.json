@@ -14,14 +14,20 @@
     "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "test:compose": "vitest run --config vitest.compose.config.ts",
+    "e2e": "playwright test",
     "test:watch": "vitest"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.0",
     "@sveltejs/vite-plugin-svelte": "7.3.3",
     "@tailwindcss/vite": "4.3.5",
     "@tsconfig/svelte": "5.0.9",
     "@types/node": "26.6.12",
+    "@types/pngjs": "6.0.5",
+    "@types/qrcode": "1.5.6",
     "daisyui": "5.8.3",
+    "jsqr": "1.4.0",
+    "pngjs": "7.0.0",
     "svelte": "5.60.2",
     "svelte-check": "4.8.0",
     "tailwindcss": "4.3.5",
@@ -30,6 +36,7 @@
     "vitest": "5.1.2"
   },
   "dependencies": {
-    "centrifuge": "5.8.0"
+    "centrifuge": "5.8.0",
+    "qrcode": "1.5.4"
   }
 }
