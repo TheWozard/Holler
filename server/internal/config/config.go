@@ -99,7 +99,7 @@ func Load(getenv func(string) string) (Config, error) {
 	check(err)
 	cfg.SessionKey, err = sessionKey(getenv("HOLLER_SESSION_KEY"))
 	check(err)
-	cfg.CookieKeys, err = cookieKeys(getenv("HOLLER_COOKIE_KEYS"))
+	cfg.CookieKeys, err = CookieKeys(getenv("HOLLER_COOKIE_KEYS"))
 	check(err)
 	cfg.CentrifugoAPIURL, err = centrifugoAPIURL(getenv("HOLLER_CENTRIFUGO_API_URL"))
 	check(err)
@@ -220,7 +220,8 @@ func sessionKey(v string) ([]byte, error) {
 	return key, nil
 }
 
-func cookieKeys(v string) ([][]byte, error) {
+// CookieKeys parses HOLLER_COOKIE_KEYS: comma-separated keys, newest first.
+func CookieKeys(v string) ([][]byte, error) {
 	const name = "HOLLER_COOKIE_KEYS"
 	if strings.TrimSpace(v) == "" {
 		return nil, fmt.Errorf("%s is required (run `just keys`)", name)

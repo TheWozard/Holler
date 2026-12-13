@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
+    "test:compose": "vitest run --config vitest.compose.config.ts",
     "test:watch": "vitest"
   },
   "devDependencies": {
@@ -27,5 +28,8 @@
     "typescript": "6.0.3",
     "vite": "8.4.2",
     "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "centrifuge": "5.8.0"
   }
 }

@@ -1,9 +1,14 @@
-# Test override for the Centrifugo integration tests (`just test-centrifugo`).
-# Publishes Centrifugo and Redis on random localhost ports, so it works with
-# --scale centrifugo=2. Run it under its own project name (holler-test) so it
-# never touches the stack from `just up`.
+# Test override for the integration tests (`just test-centrifugo`). Publishes
+# holler, Centrifugo and Redis on random localhost ports, so it works with
+# --scale. Run it under its own project name (holler-test) so it never
+# touches the stack from `just up`. There is no edge proxy here: the tests
+# talk to each copy directly (scripts/test-edge.sh tests the whole stack).
 
 services:
+  holler:
+    ports:
+      - "127.0.0.1::8080"
+
   centrifugo:
     ports:
       - "127.0.0.1::8000"

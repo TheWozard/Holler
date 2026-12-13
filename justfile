@@ -42,7 +42,8 @@ test-web:
 check:
     cd web && npm run check
 
-# Centrifugo and Redis integration tests: two Centrifugo nodes and Redis in Docker
+# Integration tests: two copies of holler and Centrifugo, and Redis, in Docker.
+# Go tests for Centrifugo's config, then the web transport contract tests.
 test-centrifugo *args: _require-env
     scripts/test-centrifugo.sh {{args}}
 

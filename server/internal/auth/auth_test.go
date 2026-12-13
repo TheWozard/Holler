@@ -449,3 +449,28 @@ func TestSignInLogsHoldNoSecrets(t *testing.T) {
 		t.Errorf("refused sign-in not logged: %s", out)
 	}
 }
+
+func TestEncodeLogin(t *testing.T) {
+	key := newKey(t)
+	a, h := newAuth(t, nil, setup{keys: [][]byte{key}})
+	v, err := a.EncodeLogin(User{ID: "https://id.example#user-1", Name: "Ada"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBrowser(t)
+	b.cookies[LoginCookie] = &http.Cookie{Name: LoginCookie, Value: v}
+	status, u := b.me(h)
+	if status != http.StatusOK || u.ID != "https://id.example#user-1" || u.Name != "Ada" {
+		t.Errorf("got %d %+v, want 200 and the user", status, u)
+	}
+
+	// Only with the right keys.
+	_, other := newAuth(t, nil, setup{keys: [][]byte{newKey(t)}})
+	if status, _ := b.me(other); status != http.StatusUnauthorized {
+		t.Errorf("other keys: %d, want 401", status)
+	}
+
+	if _, err := a.EncodeLogin(User{}); err == nil {
+		t.Error("no user ID: want an error")
+	}
+}

@@ -7,3 +7,4 @@ export {
   seal,
   type OpenResult,
 } from "./session-key";
+export { SecureHost, SecureViewer } from "./secure-transport";

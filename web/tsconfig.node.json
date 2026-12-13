@@ -11,5 +11,5 @@
     "strict": true,
     "moduleDetection": "force"
   },
-  "include": ["vite.config.ts"]
+  "include": ["vite.config.ts", "vitest.compose.config.ts", "src/compose-env.d.ts"]
 }

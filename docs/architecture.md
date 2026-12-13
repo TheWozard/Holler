@@ -388,12 +388,14 @@ same in either setup.
 | Svelte and TypeScript types            | `svelte-check`, `tsc`         |
 | Go handlers, host secret checks, what holler passes to Centrifugo | `go test` |
 | Centrifugo's config: who may connect, subscribe, publish and read presence, recovery, two nodes, nothing readable in Redis | `go test -tags integration` against two Centrifugo nodes and Redis in Docker (`just test-centrifugo`) |
+| Transport adapters: the six transport requirements, retries, reconnects, connection state | One contract suite, run by Vitest against the in-memory pair and against two copies of holler and Centrifugo and Redis in Docker (`just test-centrifugo`) |
 | Login flow and the auth check on `/api` | `go test` against a fake OIDC provider (`httptest`) |
 | End to end: host publishes, viewer sees text, and no plain text reaches Centrifugo | Playwright, against `docker compose up` |
 | Several servers: the same tests with two holler and two Centrifugo instances, host and viewer on different nodes, and a node restarted mid-session | Playwright, against `docker compose up --scale` |
 
 The transport interfaces make tests easy: an in-memory `HostTransport`/`ViewerTransport`
-pair lets host and viewer logic be tested without Centrifugo.
+pair (`web/src/lib/transport/memory/`) lets host and viewer logic be tested without
+Centrifugo, and it passes the same contract tests as the real adapters.
 
 This table is the overview. The tests required for each build step, including the
 Centrifugo permission tests, resilience tests and load tests, are in

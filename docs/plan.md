@@ -212,17 +212,33 @@ Centrifugo: `just test-edge`)
 
 ### 8. Transport adapters
 
-- `transport/centrifugo/` (the real adapters) and an in-memory pair for tests.
-- Encryption sits in shared code around `publish` and `onMessage`.
+- `transport/centrifugo/`: the host adapter posts to holler (create, publish, and the
+  viewer count polled every 5 s); the viewer adapter subscribes to Centrifugo
+  anonymously. `transport/memory/` is an in-memory pair for tests.
+- `transport/queue.ts`, shared by host adapters: one message at a time, in order,
+  each retried with backoff until it succeeds or is refused.
+- `crypto/secure-transport.ts`: `SecureHost` seals before `publish`, and
+  `SecureViewer` opens after `onMessage`, each one message at a time so Web Crypto
+  can't reorder them. The key stays in `crypto/`.
 
 **Tests**
-- One contract test suite for the six requirements in data-model section 5. It runs
-  against both the in-memory pair (Vitest) and the Centrifugo pair (against Compose).
+- One contract test suite (`transport/contract.ts`) for the six requirements in
+  data-model section 5, plus close and leave. It runs against the in-memory pair
+  (Vitest) and against the Centrifugo adapters with two copies of holler and
+  Centrifugo and Redis in Compose (`just test-centrifugo`), where the host is signed
+  in with a login cookie made by `server/integration/mintlogin`.
+- Against Compose: holler refuses a host that isn't signed in, and one publishing to
+  a session it didn't create, and the viewer gets nothing from it.
 - The viewer adapter asks to recover on its first subscribe (offset 0, no epoch), so
-  it gets the last message on each channel.
-- A failed publish is retried in order, and `ConnectionState` reports it.
+  it gets the last message on each channel; on a reconnect it recovers from its own
+  position. Checked with a fake Centrifugo, and against real Centrifugo by the
+  contract.
+- A failed publish is retried in order, and `ConnectionState` reports it. A refused
+  message is dropped and the next goes; a refused host (401, 403) stops everything.
 - `ConnectionState` goes through `reconnecting` and back to `connected` when the
-  connection drops.
+  connection drops: the tests cut a transport's requests and WebSockets.
+- Sealing and opening keep the host's order even when Web Crypto finishes out of
+  order, and the host secret never appears in an error.
 
 ### 9. Minimal UI
 

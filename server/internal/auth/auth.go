@@ -148,6 +148,25 @@ func (a *Auth) RequireUser(h func(http.ResponseWriter, *http.Request, User)) htt
 	})
 }
 
+// EncodeLogin returns the value of a login cookie for u, exactly as sign-in
+// sets it. Only the integration tests use it, to sign a host in without a
+// provider (server/integration/mintlogin); anyone holding the cookie keys can
+// do the same, so it grants nothing new.
+func (a *Auth) EncodeLogin(u User) (string, error) {
+	if u.ID == "" {
+		return "", errors.New("auth: no user ID")
+	}
+	v, err := securecookie.EncodeMulti(LoginCookie, a.loginFor(u), a.loginCodecs...)
+	if err != nil {
+		return "", fmt.Errorf("encode login: %w", err)
+	}
+	return v, nil
+}
+
+func (a *Auth) loginFor(u User) loginValue {
+	return loginValue{UserID: u.ID, Name: u.Name, Expires: a.opts.Now().Add(LoginTTL).Unix()}
+}
+
 type loginValue struct {
 	UserID  string `json:"u"`
 	Name    string `json:"n"`
@@ -247,11 +266,10 @@ func (a *Auth) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	login := loginValue{
-		UserID:  idToken.Issuer + "#" + idToken.Subject,
-		Name:    truncate(firstNonEmpty(claims.Name, claims.PreferredUsername, claims.Email), maxNameLen),
-		Expires: a.opts.Now().Add(LoginTTL).Unix(),
-	}
+	login := a.loginFor(User{
+		ID:   idToken.Issuer + "#" + idToken.Subject,
+		Name: truncate(firstNonEmpty(claims.Name, claims.PreferredUsername, claims.Email), maxNameLen),
+	})
 	if err := a.setCookie(w, LoginCookie, login, a.loginCodecs, LoginTTL); err != nil {
 		a.fail(w, http.StatusInternalServerError, "can't finish sign-in", err)
 		return

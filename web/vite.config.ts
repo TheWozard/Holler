@@ -1,6 +1,6 @@
 import tailwindcss from "@tailwindcss/vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [tailwindcss(), svelte()],
@@ -13,6 +13,8 @@ export default defineConfig({
   },
   test: {
     include: ["src/**/*.test.ts"],
+    // These need the integration stack: vitest.compose.config.ts runs them.
+    exclude: [...configDefaults.exclude, "src/**/*.compose.test.ts"],
     passWithNoTests: true,
   },
 });

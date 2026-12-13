@@ -237,13 +237,16 @@ provider, segment handling, the UI) uses only them. Swapping to Supabase, Ably o
 another backend means writing one new pair of adapters.
 
 Transports carry `WireMessage`s, already encrypted. Encryption happens in shared code
-before `publish` and after `onMessage`, so no adapter handles keys or plain text.
+before `publish` and after `onMessage` (`SecureHost` and `SecureViewer` in
+`web/src/lib/crypto/`), so no adapter handles keys or plain text. Sealing and opening
+are asynchronous, so each side runs them one at a time to keep the host's order.
 
 ```ts
 interface HostTransport {
   /** Creates the session on the backend, with this host as its only publisher. */
-  createSession(opts: { title?: string; language: string }): Promise<Session>;
-  publish(msg: WireMessage): Promise<void>;
+  createSession(): Promise<SessionId>;
+  /** Queues a message; resolves once the backend has it. */
+  publish(kind: "session" | "segment", msg: WireMessage): Promise<void>;
   /** Called when the number of connected viewers changes. */
   onViewerCount: (count: number) => void;
   onConnectionState: (state: ConnectionState) => void;
@@ -254,13 +257,26 @@ interface HostTransport {
 interface ViewerTransport {
   /** Subscribes anonymously. The latest session and segment messages arrive first. */
   join(sessionId: SessionId): Promise<void>;
-  onMessage: (msg: WireMessage) => void;
+  /** A WireMessage as delivered: untrusted, checked when it is opened. */
+  onMessage: (msg: unknown) => void;
   onConnectionState: (state: ConnectionState) => void;
   leave(): Promise<void>;
 }
 
 type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnected";
 ```
+
+- **`createSession` takes no title or language.** The host builds the `Session` on its
+  own device and sends it encrypted, so the transport never sees either.
+- **`publish` names the message's kind,** which the relay can see anyway (each kind
+  has its own channel), so the backend can keep the latest of each.
+- **Failures are `TransportError`s,** with a kind: `refused` (this message was
+  refused; later ones still go), `fatal` (the host was refused, for example signed
+  out; the transport stops), or `closed`. Temporary failures are retried inside the
+  transport and only show as `reconnecting`.
+- A retry after a lost reply can deliver a message twice. That is harmless: viewers
+  drop a segment whose `rev` they already hold, and a repeated session message
+  changes nothing.
 
 ### What any backend must provide
 
@@ -271,7 +287,13 @@ type ConnectionState = "connecting" | "connected" | "reconnecting" | "disconnect
 4. **The host can learn the viewer count.**
 5. **Automatic reconnect** for viewers, and retried publishes for the host, both
    reported as `ConnectionState`.
-6. **Messages arrive in the order the host published them.**
+6. **Messages arrive in the order the host published them,** within each kind. The two
+   kinds are independent: a viewer never needs a `session` message ordered against a
+   `segment` message.
+
+One contract test suite (`web/src/lib/transport/contract.ts`) checks these against
+every adapter pair: the in-memory pair and the Centrifugo adapters, against real
+services. See [plan.md](plan.md) step 8.
 
 The backend never needs to read a message, so any backend that carries JSON works.
 
@@ -317,7 +339,10 @@ Each session uses two Centrifugo channels, in two namespaces:
 - **History size 1 with cache recovery** is how requirement 3 is met: a viewer
   subscribing for the first time asks to recover from the start of the stream (offset
   0, no epoch), and Centrifugo answers with the last message on the channel. A plain
-  first subscribe gets only the stream position, so the viewer's client must ask.
+  first subscribe gets only the stream position, so the viewer's client must ask:
+  the viewer adapter gives the Centrifugo client the position `{ offset: 0, epoch: "" }`.
+  On a reconnect the client recovers from its own position, which again gives the
+  last message if the viewer missed any.
   History lives in Redis, so every node has it.
 - **Presence** on `seg:` lets holler count connections for the host. It asks for
   presence *stats* (just the number of connections), not the full list, so the check
